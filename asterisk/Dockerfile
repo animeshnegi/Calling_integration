@@ -7,6 +7,7 @@ ARG ASTERISK_VERSION=22.11.0
 # remaining reasonable on smaller builders; override with --build-arg when needed.
 ARG ASTERISK_MAKE_JOBS=4
 ENV DEBIAN_FRONTEND=noninteractive
+COPY download-source.sh /usr/local/bin/download-asterisk-source
 
 # Upstream BUILD_NATIVE defaults to yes (-march=native). Exported images must
 # also run on a different VM CPU: disable it before compiling Asterisk, codec
@@ -21,13 +22,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
        libsndfile1-dev libsrtp2-dev libspeex-dev libspeexdsp-dev libsqlite3-dev libssl-dev \
        libtool libvorbis-dev libxml2 libxml2-dev pkg-config procps uuid-dev xmlstarlet \
     && cd /tmp/asterisk-download \
-    && if [ ! -s "asterisk-${ASTERISK_VERSION}.tar.gz" ]; then \
-         curl -fsSL "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTERISK_VERSION}.tar.gz" -o "asterisk-${ASTERISK_VERSION}.tar.gz"; \
-       fi \
-    && if [ ! -s "asterisk-${ASTERISK_VERSION}.sha256" ]; then \
-         curl -fsSL "https://downloads.asterisk.org/pub/telephony/asterisk/asterisk-${ASTERISK_VERSION}.sha256" -o "asterisk-${ASTERISK_VERSION}.sha256"; \
-       fi \
-    && sha256sum -c "asterisk-${ASTERISK_VERSION}.sha256" \
+    && sed -i 's/\r$//' /usr/local/bin/download-asterisk-source \
+    && sh /usr/local/bin/download-asterisk-source "$ASTERISK_VERSION" \
     && rm -rf "/tmp/asterisk-${ASTERISK_VERSION}" \
     && tar -xzf "asterisk-${ASTERISK_VERSION}.tar.gz" -C /tmp \
     && cd "/tmp/asterisk-${ASTERISK_VERSION}" \
