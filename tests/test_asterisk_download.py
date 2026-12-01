@@ -7,7 +7,7 @@ import subprocess
 SCRIPT = Path(__file__).resolve().parents[1] / 'asterisk/download-source.sh'
 
 
-def run_download(tmp_path, *, legacy=False, corrupt=False, fail=False):
+def run_download(tmp_path, *, legacy=False, corrupt=False, fail=False, github_only=False):
     binary = tmp_path / 'bin'
     binary.mkdir()
     curl = binary / 'curl'
@@ -20,6 +20,9 @@ for arg; do
 done
 printf '%s\\n' "$url" >> urls
 if [ "$FAIL" = 1 ]; then echo 'HTTP 404' >&2; exit 22; fi
+if [ "$GITHUB_ONLY" = 1 ]; then
+ case "$url" in https://github.com/asterisk/asterisk/releases/download/*) ;; *) exit 22;; esac
+fi
 case "$url" in
  *.tar.gz) printf archive > "$output";;
  *.tar.gz.sha256)
@@ -32,7 +35,7 @@ esac
     if corrupt:
         (tmp_path / 'asterisk-22.11.0.tar.gz').write_bytes(b'partial')
     env = dict(os.environ, PATH=f'{binary}:{os.environ["PATH"]}',
-               DIGEST=digest, LEGACY=str(int(legacy)), FAIL=str(int(fail)))
+               DIGEST=digest, LEGACY=str(int(legacy)), FAIL=str(int(fail)), GITHUB_ONLY=str(int(github_only)))
     return subprocess.run(['sh', str(SCRIPT), '22.11.0'], cwd=tmp_path,
                           env=env, capture_output=True, text=True, timeout=10)
 
@@ -58,3 +61,12 @@ def test_http_failure_reports_source_and_does_not_cache(tmp_path):
     assert result.returncode != 0
     assert 'Source download failed:' in result.stderr
     assert not list(tmp_path.glob('*.part'))
+
+
+def test_official_github_release_fallback_when_download_server_returns_404(tmp_path):
+    result = run_download(tmp_path, github_only=True)
+    assert result.returncode == 0, result.stderr
+    urls = (tmp_path / 'urls').read_text()
+    assert 'https://github.com/asterisk/asterisk/releases/download/22.11.0/asterisk-22.11.0.tar.gz' in urls
+    assert 'https://github.com/asterisk/asterisk/releases/download/22.11.0/asterisk-22.11.0.sha256' in urls
+    assert 'OK' in result.stdout
