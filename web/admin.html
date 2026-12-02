@@ -305,7 +305,9 @@
             <label class="field">Extension<select id="greeting-extension"><option value="">Choose an extension</option></select></label>
             <p id="greeting-status" role="status">Choose an extension to manage its greeting.</p>
             <audio id="greeting-preview" controls hidden aria-label="Personal greeting preview"></audio>
-            <label class="field">Your greeting audio<input id="greeting-upload" type="file" accept="audio/*"><small>Up to 120 seconds. Browser-supported audio is converted automatically. You can also dial *97 from this extension, enter its mailbox PIN, and record a greeting in mailbox options.</small></label>
+            <label class="field">Your greeting audio<input id="greeting-upload" type="file" accept="audio/*" aria-describedby="greeting-upload-help"><small id="greeting-upload-help">Choose a browser-supported audio file, 0.1–120 seconds long and no larger than 20 MB. Your browser converts it to voicemail-compatible WAV before uploading (up to about 2 MB).</small></label>
+            <p class="muted">If you see <b>Upload rejected / HTTP 413</b>, ask your administrator to deploy the latest application and allow at least 3 MB uploads on the website's reverse proxy (nginx/OpenResty: <code>client_max_body_size 3m;</code>), then validate and reload that proxy. The original file limit and the converted upload limit are different.</p>
+            <p class="muted">Alternatively, dial <b>*97</b> from this extension, enter its mailbox PIN, and record a greeting in mailbox options. Without a personal greeting, callers hear the automated greeting.</p>
             <div class="tools"><button class="btn primary" id="greeting-save" disabled>Upload greeting</button> <button class="btn ghost" id="greeting-reset" disabled>Use automated greeting</button></div>
             <p class="muted">No personal greeting is required: Asterisk uses its automated greeting by default. Changes apply immediately to future voicemail greetings; enable voicemail in the extension's call handling.</p>
           </div>
