@@ -105,7 +105,7 @@ async function api(path, options = {}) {
   try { data = await response.json(); } catch { /* empty body is valid for deletes */ }
   if (response.status === 401) { location = '/login'; throw Error('Login required'); }
   if (data.csrf_token) csrf = data.csrf_token;
-  if (!response.ok) throw Error(data.error || `Request failed (${response.status})`);
+  if (!response.ok) throw Error(data.error || (response.status === 413 ? 'Upload rejected: request too large. For voicemail greetings, update the application and set the reverse proxy upload limit to at least 3 MB.' : `Request failed (${response.status})`));
   return data;
 }
 

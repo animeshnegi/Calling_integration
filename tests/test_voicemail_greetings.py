@@ -172,3 +172,26 @@ global.OfflineAudioContext = class {
     with wave.open(io.BytesIO(base64.b64decode(data['audio'])), 'rb') as audio:
         assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()) == (1, 2, 8000, 800)
         assert struct.unpack('<6h', audio.readframes(6)) == (-32768, -32768, 0, 16383, 32767, 32767)
+
+
+def test_greeting_upload_exceeds_normal_api_cap_but_stays_bounded(tmp_path):
+    client = app_client(tmp_path)
+    assert client.application.config['MAX_CONTENT_LENGTH'] == 64 * 1024
+    client.post('/admin/login', json={'username': 'admin', 'password': 'test-admin-password-1234'})
+    headers = {'X-CSRF-Token': client.get('/admin/api/state').json['csrf_token']}
+    key = client.application.extensions['settings_store'].list_extensions()[0]['key']
+    url = f'/admin/api/voicemail-greetings/{key}'
+    # 120-second PCM WAV is 1,920,044 bytes, far above the normal API cap.
+    audio = greeting_audio(seconds=120)
+    assert len(audio) > 64 * 1024
+    response = client.post(url, headers=headers, data={'greeting': (io.BytesIO(audio), 'greeting.wav')})
+    assert response.status_code == 200, response.json
+    assert client.get(url + '/file').data == audio
+    assert client.application.config['MAX_CONTENT_LENGTH'] == 64 * 1024
+    oversized = client.post(url, headers=headers, data={'greeting': (io.BytesIO(b'x' * 2_100_001), 'large.wav')})
+    assert oversized.status_code == 413
+    # A rejected replacement does not destroy existing audio.
+    assert client.get(url + '/file').data == audio
+    # Unrelated API requests still retain the original global cap.
+    assert client.post('/admin/api/settings', headers=headers, data=b'x' * 70000,
+                       content_type='application/json').status_code == 413

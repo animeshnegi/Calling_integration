@@ -271,6 +271,9 @@ Asterisk's own TLS):
 server {
     listen 443 ssl;
     server_name tel.example.com;
+    # Allow the bounded ~2 MB multipart greeting upload. Ordinary API requests
+    # retain the application's smaller limit; audio is validated separately.
+    client_max_body_size 3m;
     # ssl_certificate ...; ssl_certificate_key ...;
 
     location / {
@@ -538,3 +541,17 @@ unknown; the first upgraded replay pins the hash to the supplied payload. Legacy
 in-flight rows have no recoverable call ID and return 409 until reconciled or the
 legacy 24-hour window expires. Do not blindly delete such rows and retry; first
 check call/ARI records to rule out an already originated call.
+
+### Personal greeting upload returns HTTP 413
+
+Deploy the application version with the endpoint-specific greeting upload limit.
+Normal requests retain a 64 KiB limit, while an authenticated greeting upload
+allows 2,100,000 bytes including multipart overhead. A 120-second, mono 8 kHz
+16-bit PCM WAV is 1,920,044 bytes; conversion happens in the browser.
+
+The external nginx/OpenResty proxy must also allow this request. In the HTTPS
+server block for the telephony web domain, set `client_max_body_size 3m;`, test
+configuration with `nginx -t`, then reload that proxy. If a more-specific location
+sets a lower limit, update it too. For a Docker proxy, execute the test/reload
+inside its actual container. Do not run blind host commands if the proxy lives
+in Docker, and do not globally raise Flask's API limit to accommodate uploads.

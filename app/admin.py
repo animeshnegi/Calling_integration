@@ -5267,6 +5267,10 @@ def register_admin(app, config, on_telephony_change=None):
         voicemail = current_app.extensions["voicemail_store"]
         try:
             if request.method == "POST":
+                # Flask's normal 64 KiB API cap is too small for PCM audio.
+                # Override only this authenticated, ownership-checked upload;
+                # retain a bounded multipart allowance and validate audio below.
+                request.max_content_length = 2_100_000
                 if request.content_length and request.content_length > 2_100_000:
                     return jsonify({"error": "Greeting upload is too large"}), 413
                 upload = request.files.get("greeting")
