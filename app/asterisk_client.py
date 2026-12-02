@@ -298,14 +298,16 @@ class AsteriskClient:
         result = self._request("GET", "/recordings/stored")
         return result if isinstance(result, list) else []
 
-    def delete_stored_recording(self, name: str) -> bool:
+    def delete_stored_recording(self, name: str, *, missing_ok: bool = False) -> bool:
         if not name or len(name) > 128 or any(char in name for char in "/\\\r\n"):
             return False
         try:
             self._request("DELETE", f"/recordings/stored/{name}")
             return True
-        except AsteriskError:
-            return False
+        except AsteriskError as exc:
+            # Explicit user deletion is idempotent if the audio is already gone.
+            # Authentication, network and server failures must remain failures.
+            return missing_ok and exc.status_code == 404
 
     def cleanup_old_recordings(self, retention_days: int) -> int:
         """Deprecated compatibility helper.

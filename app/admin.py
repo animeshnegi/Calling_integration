@@ -5398,6 +5398,31 @@ def register_admin(app, config, on_telephony_change=None):
         status = 200 if result.get("ok") else (404 if result.get("error") == "webhook not found" else 502)
         return jsonify(result), status
 
+    @app.delete("/admin/api/recordings/<call_id>")
+    @login_required
+    def admin_delete_recording(call_id):
+        service = current_app.extensions["telephony_service"]
+        call = service.store.get(call_id)
+        if (not call or (session.get("admin_role") != "admin"
+                         and call.owner_user_id != int(session["admin_user_id"]))):
+            return jsonify({"error": "recording not found"}), 404
+        if call.recording_status == "deleted":
+            return jsonify({"ok": True})
+        if not call.recording_name and call.recording_status != "failed":
+            return jsonify({"error": "recording not found"}), 404
+        if not call.ended_at or call.recording_status in {"recording", "finalizing"}:
+            return jsonify({"error": "Wait for the call and recording to finish before deleting"}), 409
+        if call.recording_name:
+            try:
+                deleted = service.asterisk.delete_stored_recording(call.recording_name, missing_ok=True)
+            except Exception:
+                current_app.logger.exception("Recording deletion failed for call %s", call_id)
+                deleted = False
+            if not deleted:
+                return jsonify({"error": "Asterisk could not delete the audio. Nothing was removed from the list; try again after checking ARI connectivity."}), 502
+        service.store.update(call_id, recording_status="deleted", recording_path=None, recording_error=None)
+        return jsonify({"ok": True})
+
     @app.get("/admin/api/recordings/<call_id>/file")
     @login_required
     def admin_recording_file(call_id):
@@ -5410,7 +5435,8 @@ def register_admin(app, config, on_telephony_change=None):
         upstream = service.asterisk.open_stored_recording(call.recording_name, request.headers.get("Range"))
         if upstream is None:
             return jsonify({"error": "recording not found"}), 404
-        headers = {"Content-Disposition": f'inline; filename="{call.recording_name}.{call.recording_format or "wav"}"'}
+        disposition = "attachment" if request.args.get("download") == "1" else "inline"
+        headers = {"Content-Disposition": f'{disposition}; filename="{call.recording_name}.{call.recording_format or "wav"}"'}
         for header in ("Content-Length", "Content-Range", "Accept-Ranges"):
             if upstream.headers.get(header):
                 headers[header] = upstream.headers[header]

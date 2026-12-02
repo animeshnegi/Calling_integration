@@ -205,6 +205,18 @@ class CallStore:
             db.execute("UPDATE calls SET recording_status='failed',recording_error=? WHERE call_id=? AND (recording_status IS NULL OR recording_status IN ('recording','finalizing','failed'))", (error, call_id))
             return self._from_row(db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone())
 
+    def reconcile_recording(self, call_id: str, *, recording_format: str | None, recording_path: str | None) -> Call | None:
+        """A stale recovery result must never resurrect user-deleted audio."""
+        with self._lock, self._connect() as db:
+            result = db.execute(
+                "UPDATE calls SET recording_status='finalized',recording_error=NULL,recording_format=?,recording_path=? "
+                "WHERE call_id=? AND recording_status IN ('failed','recording','finalizing')",
+                (recording_format, recording_path, call_id),
+            )
+            if not result.rowcount:
+                return None
+            return self._from_row(db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone())
+
     def stale_recordings(self) -> list[Call]:
         """Calls whose recording started but never reported finished.
 

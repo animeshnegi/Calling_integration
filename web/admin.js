@@ -1621,12 +1621,13 @@ async function loadRecordings() {
             <div>${statusPill(x.recording_status, `rec-${x.call_id}`)}<span class="cell-sub">Call ${esc(x.call_id)}</span></div>
             <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap">
               ${waveform()}
-              ${x.recording_status === 'finalized'
+              ${['finalized','available'].includes(x.recording_status)
                 ? `<audio controls preload="none" src="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file"></audio>
-                   <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file">Download</a>`
+                   <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file?download=1">Download</a>`
                 : x.recording_status === 'failed'
                   ? `<small style="color:var(--danger)">${esc(x.recording_error || 'Recording failed. Check the ARI worker and Asterisk recording logs for this call ID. The worker will check for recoverable saved audio.')}</small>`
                   : '<small style="color:var(--text-3)">Audio becomes available after finalisation.</small>'}
+              ${x.ended_at && !['recording','finalizing','deleted'].includes(x.recording_status) ? `<button class="btn danger sm" data-delete-recording="${esc(x.call_id)}">Delete</button>` : ''}
             </div>
           </div>`).join('')}</div>
       </div>`).join('') || empty('No recordings found', 'Try another extension, or complete a recorded call.', '◉'));
@@ -3442,7 +3443,7 @@ const WS_TABS = [
 
 const wsOwned = key => (state[key] || []).filter(row => row.owner_user_id === workspace?.customer?.id);
 const wsCalls = () => workspace?.calls || [];
-const wsRecordings = () => wsCalls().filter(c => c.recording_name && c.recording_status !== 'deleted');
+const wsRecordings = () => wsCalls().filter(c => (c.recording_name || c.recording_status === 'failed') && c.recording_status !== 'deleted');
 
 async function openCustomer(customerId, tab = 'overview', silent = false) {
   if (!state.is_admin) return;
@@ -3950,10 +3951,11 @@ function wsRecordingsTab() {
             <p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
           ${statusPill(x.recording_status)}
         </div>
-        ${x.recording_status === 'finalized' ? `<div style="margin-top:13px;display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+        ${['finalized','available'].includes(x.recording_status) ? `<div style="margin-top:13px;display:flex;align-items:center;gap:11px;flex-wrap:wrap">
           ${waveform()}<audio controls preload="none" src="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file"></audio>
-          <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file">Download</a></div>`
+          <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file?download=1">Download</a></div>`
         : '<p style="margin-top:11px;color:var(--text-3);font-size:11.5px">Audio becomes available after finalisation.</p>'}
+        ${x.ended_at && !['recording','finalizing','deleted'].includes(x.recording_status) ? `<div class="ws-card-actions"><button class="btn danger sm" data-delete-recording="${esc(x.call_id)}">Delete</button></div>` : ''}
       </article>`).join('') || wsEmpty('No recordings', 'Recording is off by default; enable it globally and per extension.', '◉')}</div>
   </section>`;
 }
@@ -4277,6 +4279,23 @@ document.addEventListener('click', async event => {
     return;
   }
   if (d.readVoicemail) return voicemailAction('read', d.readVoicemail);
+  if (d.deleteRecording) {
+    if (!confirm('Permanently delete this recording or failed recording entry? Saved audio will be removed. Call history will be kept.')) return;
+    const button = event.target.closest('[data-delete-recording]');
+    if (button) button.disabled = true;
+    try {
+      await api(`/admin/api/recordings/${encodeURIComponent(d.deleteRecording)}`, {method:'DELETE'});
+      if (workspace) {
+        const call = (workspace.calls || []).find(row => row.call_id === d.deleteRecording);
+        if (call) call.recording_status = 'deleted';
+        if (wsTab === 'recordings') renderWsTab(wsTab, {keepScroll:true});
+      }
+      await loadRecordings();
+      notify('Recording deleted; call history kept');
+    } catch (error) { notify(error.message, true); }
+    finally { if (button) button.disabled = false; }
+    return;
+  }
   if (d.deleteVoicemail) return voicemailAction('delete', d.deleteVoicemail);
   if (d.testWebhook) {
     try {

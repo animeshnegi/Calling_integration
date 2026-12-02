@@ -85,3 +85,18 @@ cycle, and play/download the recording. Confirm audible content from both ends.
 Check that disabled recording still creates no recorder and that recorder failure
 does not drop the live conversation. Unit tests and image-module checks cannot
 replace this deployment test.
+
+## Download or delete recordings
+
+The recording library and customer workspace provide **Download** for finalized
+or available audio and a confirmed **Delete** action for ended recordings,
+including failed entries. Download requests use an attachment response; inline
+playback and byte-range support remain available.
+
+Deletion removes stored audio through private ARI and marks the recording deleted
+without removing the call history. A failed entry with no recording name can be
+removed directly. An explicit ARI 404 is treated as already deleted; connectivity,
+permission, and server errors leave the entry unchanged and return an error.
+Live/finalizing recordings cannot be deleted. Session ownership and CSRF checks
+apply. Background recovery cannot restore a deleted entry from a stale result.
+Deleting is permanent: there is no undo and no recovery of removed audio.

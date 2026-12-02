@@ -1358,12 +1358,13 @@ class TelephonyService:
             except Exception:
                 continue
             if stored:
-                updated = self.store.update(
-                    call.call_id, recording_status="finalized", recording_error=None,
+                updated = self.store.reconcile_recording(
+                    call.call_id,
                     recording_format=stored.get("format") or call.recording_format,
                     recording_path=stored.get("filename") or call.recording_path,
                 )
-                self.notify_crm("call.recording_finished", updated, {"reason": "reconciled"})
+                if updated:
+                    self.notify_crm("call.recording_finished", updated, {"reason": "reconciled"})
 
     def recover_incomplete_calls(self) -> None:
         """Reconcile persisted calls with channels that survived an ARI worker restart."""
