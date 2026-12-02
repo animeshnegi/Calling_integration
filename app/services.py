@@ -1069,6 +1069,8 @@ class TelephonyService:
         try:
             recording = self._recording_settings(updated.extension)
             if not recording["enabled"]:
+                logger.info("Recording skipped for call %s extension %s: platform_enabled=%s extension_enabled=%s",
+                            updated.call_id, updated.extension, recording.get("platform_enabled"), recording.get("extension_enabled"))
                 return
             name = f"call-{updated.call_id}"
             # Persist intent first: a fast finish event must already be
@@ -1234,9 +1236,13 @@ class TelephonyService:
                 if current and current.status == "initiated":
                     updated = self.store.update(call.call_id, status="ringing")
                     self.notify_crm("call.employee_ringing", updated)
-            return
+            # ARI originate can enter Stasis already answered. Its earlier
+            # ChannelStateChange may have occurred before this application owned
+            # the channel, so StasisStart(Up) must run the answer path too.
+            if str(channel.get("state", "")).lower() != "up":
+                return
 
-        if event_type == "ChannelStateChange":
+        if event_type in {"ChannelStateChange", "StasisStart"}:
             if str(channel.get("state", "")).lower() != "up":
                 return
             current = self.store.get(call.call_id)
@@ -1247,6 +1253,12 @@ class TelephonyService:
                 # nothing to bridge it to; hang the straggler up instead of
                 # building a bridge to a far side that is long gone.
                 self._hangup_quietly(str(channel_id))
+                return
+            if current.answered and current.bridge_id:
+                # StasisStart and StateChange can both report the same answer.
+                # Never originate/bridge/record twice or swap the winning leg.
+                if channel_id not in {current.employee_channel_id, current.customer_channel_id}:
+                    self._hangup_quietly(str(channel_id))
                 return
             employee_legs = [leg for leg, _ in self._leg_pairs(current)]
             if current.direction == "inbound" and channel_id in employee_legs:

@@ -100,3 +100,23 @@ permission, and server errors leave the entry unchanged and return an error.
 Live/finalizing recordings cannot be deleted. Session ownership and CSRF checks
 apply. Background recovery cannot restore a deleted entry from a stale result.
 Deleting is permanent: there is no undo and no recovery of removed audio.
+
+## A new call has no recording entry
+
+An ARI-originated channel may enter the application already in `Up` state. The
+worker handles that StasisStart through the same answer path as ChannelStateChange;
+it must not wait for an answer transition which occurred before Stasis ownership.
+Duplicate answer reports must not create another bridge or recorder.
+
+Recording remains opt-in at both platform and answering-extension levels. When
+disabled, the worker logs `Recording skipped for call <id>` with both switch
+values. The console recording page shows current scoped recording eligibility.
+Switching it on later cannot create audio retroactively.
+
+Direct physical-phone outbound/internal calls executed solely by the generated
+Dial() dialplan do not traverse the ARI bridge recorder and are not captured in
+this library. Distinguish these from provider inbound and console/API-initiated
+calls before diagnosing missing audio. Recording direct dialplan calls requires
+a separate call-lifecycle/recording integration; this answer-event correction
+does not implement it. Live call IDs/logs are still required to identify the
+cause of a particular deployed incident.

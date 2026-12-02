@@ -1585,6 +1585,14 @@ function waveform() {
 }
 
 async function loadRecordings() {
+  const hint = $('recording-policy-hint');
+  const candidates = (scopeExtensions() ?? state.extensions ?? []).filter(row => row.active);
+  const enabled = candidates.filter(row => row.recording_enabled);
+  if (hint) hint.textContent = !platformRecordingAllowed()
+    ? 'Recording is OFF at platform level. An administrator must enable it in Settings; the answering extension must also opt in.'
+    : !enabled.length
+      ? 'Recording is OFF for the extensions in this scope. Open Extensions → Edit and enable “Record calls on this device”, then save and make a new answered call.'
+      : `Recording enabled on ${enabled.length} of ${candidates.length} active extensions in this scope. The extension that answers must have recording enabled. Only calls handled by the ARI call service appear here; direct phone-dialplan calls are not recorded by this service.`;
   const params = new URLSearchParams({ limit: '50', offset: String(recordingOffset), recordings: 'true' });
   if (val('recording-extension')) params.set('extension', val('recording-extension'));
   if (val('recording-search')) params.set('q', val('recording-search'));

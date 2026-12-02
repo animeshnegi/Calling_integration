@@ -1568,3 +1568,33 @@ def test_finish_once_is_atomic_across_store_instances(tmp_path):
     assert sum(result is not None for result in results) == 1
     winner = next(result for result in results if result is not None)
     assert store.get("finish-race").duration_seconds == winner.duration_seconds
+
+
+def test_already_answered_stasis_start_bridges_and_records_once(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+    call = store.create(Call(call_id='stasis-up-recording', contact_id=None, member_id=None,
+                             extension='101', phone='+13025550123', direction='inbound',
+                             status='ringing', employee_channel_id='answered-device',
+                             customer_channel_id='caller'))
+    service._recording_settings = lambda extension=None: {
+        'enabled': True, 'format': 'wav', 'beep': False, 'max_duration': 0,
+        'announcement': False, 'announcement_media': '',
+    }
+    recordings = []
+    asterisk.start_bridge_recording = lambda *args: recordings.append(args) or {}
+    service.handle_ari_event({'type': 'StasisStart', 'channel': {'id': 'answered-device', 'state': 'Up'}})
+    current = store.get(call.call_id)
+    assert current.answered is True
+    assert current.recording_name == f'call-{call.call_id}'
+    assert current.recording_status == 'recording'
+    service.handle_ari_event({'type': 'ChannelStateChange', 'channel': {'id': 'answered-device', 'state': 'Up'}})
+    service.handle_ari_event({'type': 'StasisStart', 'channel': {'id': 'answered-device', 'state': 'Up'}})
+    assert len(recordings) == 1
+
+
+def test_outbound_stasis_start_up_originates_customer_once(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+    call = service.start_outbound(phone='+13025550123', extension='101')
+    event = {'type': 'StasisStart', 'channel': {'id': call.employee_channel_id, 'state': 'Up'}}
+    service.handle_ari_event(event)
+    assert len(asterisk.customer_legs) == 1
