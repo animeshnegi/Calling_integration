@@ -237,3 +237,12 @@ Not every softphone supports the same MWI behavior. Confirm the endpoint has
 `mailboxes=<mailbox>@engineerip` - the mailbox name, so `101-13025550001` for a device
 that belongs to a line - subscription support is enabled, and the device is
 subscribed/registered.
+
+### Greeting followed by the beep only
+
+Generated voicemail destinations use `VoiceMail(mailbox@engineerip,us)`: `u`
+plays the unavailable greeting (personal recording when present, otherwise the
+automated greeting); `s` skips the extra spoken recording instructions. The beep
+and message recording remain enabled. This does not change `VoiceMailMain` PIN
+authentication or mailbox playback menus. Deploy the updated application image
+and apply configuration sync so Asterisk reloads the generated dialplan.

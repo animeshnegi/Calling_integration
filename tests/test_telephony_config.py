@@ -273,7 +273,7 @@ def test_voicemail_mailbox_and_routes_are_rendered(tmp_path: Path):
     # The mailbox is the digits plus the number they belong to, so two 101s on
     # two lines have two separate boxes - never the digits alone.
     assert "101-13025550101 => 4321,Sales,,,attach=no|delete=no" in voicemail
-    assert "VoiceMail(101-13025550101@engineerip,u)" in dialplan
+    assert "VoiceMail(101-13025550101@engineerip,us)" in dialplan
     pjsip = sync.render_pjsip()
     assert "mailboxes=101-13025550101@engineerip" in pjsip
     assert "send_pai=yes" in pjsip
@@ -328,9 +328,9 @@ def test_the_two_101s_present_their_own_number_and_keep_their_own_mailbox(tmp_pa
     own_a = context_a.split("exten => 101,1")[1].split("exten => ")[0]
     own_b = context_b.split("exten => 101,1")[1].split("exten => ")[0]
     assert dynamic_dial("101-13025550098") in own_a
-    assert "VoiceMail(101-13025550098@engineerip,u)" in own_a
+    assert "VoiceMail(101-13025550098@engineerip,us)" in own_a
     assert dynamic_dial("101-13025550067") in own_b
-    assert "VoiceMail(101-13025550067@engineerip,u)" in own_b
+    assert "VoiceMail(101-13025550067@engineerip,us)" in own_b
     assert "VoiceMailMain(${ENGINEERIP_MAILBOX}@engineerip)" in context_a and "VoiceMailMain(${ENGINEERIP_MAILBOX}@engineerip)" in context_b
 
     # The other line's full number still routes internally - the same customer
@@ -1191,10 +1191,10 @@ def test_dialling_an_extension_nobody_is_signed_in_as_says_so(tmp_path: Path):
     reachable = dialplan.split("exten => 101,1,")[1].split("\nexten")[0]
     assert dynamic_dial("101") in reachable
     assert 'ExecIf($["${DIALSTATUS}" = "CHANUNAVAIL"]?Playback(ss-noservice))' in reachable
-    assert "VoiceMail(101@engineerip,u)" not in reachable
+    assert "VoiceMail(101@engineerip,us)" not in reachable
 
     voicemail = dialplan.split("exten => 102,1,")[1].split("\nexten")[0]
-    assert "VoiceMail(102@engineerip,u)" in voicemail
+    assert "VoiceMail(102@engineerip,us)" in voicemail
     assert "CHANUNAVAIL" not in voicemail
 
 
@@ -1340,8 +1340,8 @@ def test_a_voicemail_step_in_a_flow_makes_the_mailbox_live(tmp_path: Path):
     voicemail = sync.render_voicemail()
     assert f"{mailbox} => " in voicemail                       # the mailbox exists
     dialplan = sync.render_dialplan()
-    assert f"exten => {mailbox},1,VoiceMail({mailbox}@engineerip,u)" in dialplan
-    assert f"VoiceMail({mailbox}@engineerip,u)" in dialplan    # and the ring-out tail reaches it
+    assert f"exten => {mailbox},1,VoiceMail({mailbox}@engineerip,us)" in dialplan
+    assert f"VoiceMail({mailbox}@engineerip,us)" in dialplan    # and the ring-out tail reaches it
 
 
 def test_the_call_handling_tab_carries_the_mailbox_settings(tmp_path: Path):

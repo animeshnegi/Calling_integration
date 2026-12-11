@@ -441,7 +441,7 @@ def test_workflow_voicemail_is_provisioned_even_without_extension_switch(studio)
     ])
     sync = TelephonyConfigSync(settings, None, "/tmp/unused-workflow-render.conf")
     assert f"{extension_mailbox(selected)} =>" in sync.render_voicemail()
-    assert f"exten => {extension_mailbox(selected)},1,VoiceMail({extension_mailbox(selected)}@engineerip,u)" in sync.render_dialplan()
+    assert f"exten => {extension_mailbox(selected)},1,VoiceMail({extension_mailbox(selected)}@engineerip,us)" in sync.render_dialplan()
 
 
 def test_ivr_selected_forward_policy_does_not_inherit_number_voicemail(studio):

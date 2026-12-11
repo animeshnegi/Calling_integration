@@ -876,7 +876,7 @@ class TelephonyConfigSync:
             """
             mailbox = extension_mailbox(key)
             tail = (
-                [f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({mailbox}@engineerip,u))']
+                [f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({mailbox}@engineerip,us))']
                 if key in voicemail_exts else
                 [' same => n,ExecIf($["${DIALSTATUS}" = "CHANUNAVAIL"]?Playback(ss-noservice))']
             )
@@ -1044,7 +1044,7 @@ class TelephonyConfigSync:
         for key in sorted(voicemail_exts):
             mailbox = extension_mailbox(key)
             lines.extend([
-                f"exten => {mailbox},1,VoiceMail({mailbox}@engineerip,u)",
+                f"exten => {mailbox},1,VoiceMail({mailbox}@engineerip,us)",
                 " same => n,Hangup()",
             ])
         lines.extend(["", "[from-provider]"])
@@ -1069,7 +1069,7 @@ class TelephonyConfigSync:
                 lines.extend([
                     f"exten => {dialed_number},1,NoOp(Inbound DID {dialed_number} rings extension {extension_digits(extension)})",
                     f" same => n,Stasis(engineerip,inbound,{dialed_number},{extension})",
-                    *([f" same => n,VoiceMail({extension_mailbox(extension)}@engineerip,u)"] if extension in voicemail_exts else []),
+                    *([f" same => n,VoiceMail({extension_mailbox(extension)}@engineerip,us)"] if extension in voicemail_exts else []),
                     " same => n,Hangup()",
                 ])
         # A call from the carrier that names no DID of ours: the operator's own
@@ -1086,7 +1086,7 @@ class TelephonyConfigSync:
                 if default_key else
                 [" same => n,Playback(ss-noservice)"]
             ),
-            *([f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({extension_mailbox(default_key)}@engineerip,u))'] if default_key in voicemail_exts else []),
+            *([f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({extension_mailbox(default_key)}@engineerip,us))'] if default_key in voicemail_exts else []),
             " same => n,Hangup()",
             "",
         ])
