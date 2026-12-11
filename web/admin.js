@@ -4347,7 +4347,8 @@ wire('scrim', 'click', () => {
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
-  if ($('modal').classList.contains('open')) closeModal();
+  if ($('greeting-modal').classList.contains('open')) closeGreetingModal();
+  else if ($('modal').classList.contains('open')) closeModal();
   else if ($('flow-config-modal').classList.contains('open')) closeOverlay('flow-config-modal');
   else if ($('workspace').classList.contains('open')) closeWorkspace();
   else $('sidebar').classList.remove('open');
@@ -4716,3 +4717,32 @@ setInterval(() => { if (!document.hidden) loadSystem(); }, 5000);
 wire('greeting-extension', 'change', loadGreeting);
 wire('greeting-save', 'click', () => changeGreeting(false));
 wire('greeting-reset', 'click', () => changeGreeting(true));
+
+
+function closeGreetingModal() {
+  if (greetingBusy) return;
+  $('greeting-preview').pause();
+  closeOverlay('greeting-modal');
+  $('open-greeting-modal').focus();
+}
+wire('open-greeting-modal', 'click', () => {
+  const select = $('greeting-extension');
+  const mailbox = val('voicemail-extension');
+  if ([...select.options].some(option => option.value === mailbox)) select.value = mailbox;
+  if (!select.value && select.options.length === 2) select.selectedIndex = 1;
+  $('greeting-upload').value = '';
+  openOverlay('greeting-modal');
+  loadGreeting();
+  select.focus();
+});
+wire('greeting-modal-close', 'click', closeGreetingModal);
+wire('greeting-modal-done', 'click', closeGreetingModal);
+wire('greeting-modal', 'click', event => { if (event.target === $('greeting-modal')) closeGreetingModal(); });
+wire('greeting-modal', 'keydown', event => {
+  if (event.key !== 'Tab') return;
+  const items = [...$('greeting-modal').querySelectorAll('button, select, input, audio[controls], [tabindex="0"]')]
+    .filter(node => !node.disabled && !node.hidden && node.getClientRects().length);
+  const first = items[0], last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});

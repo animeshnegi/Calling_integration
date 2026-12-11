@@ -291,7 +291,7 @@
 
       <!-- =========================================================== VOICEMAIL -->
       <section class="page" id="page-voicemails">
-        <div class="customer-number-context scope-bar" data-scope="number" data-scope-all><label class="scope-field" data-admin-only><span>Customer</span><select class="scope-customer-select" aria-label="Customer"></select></label><label class="scope-field"><span>Phone number</span><select class="customer-number-select" aria-label="Phone number"></select></label></div>
+        <div class="customer-number-context scope-bar" data-scope="number" data-scope-all><label class="scope-field" data-admin-only><span>Customer</span><select class="scope-customer-select" aria-label="Customer"></select></label><label class="scope-field"><span>Phone number</span><select class="customer-number-select" aria-label="Phone number"></select></label><button type="button" class="btn primary sm" id="open-greeting-modal">Add custom voicemail</button></div>
         <div class="toolbar">
           <div class="search" data-admin-only><span>⌕</span><input id="voicemail-search" placeholder="Search caller or mailbox"></div>
           <select id="voicemail-extension"><option value="">All mailboxes</option></select>
@@ -299,19 +299,7 @@
           <span class="spacer"></span>
           <button class="btn ghost sm" id="refresh-voicemails">Refresh</button>
         </div>
-        <article class="panel" style="margin-bottom:12px">
-          <div class="panel-head"><div><h2>Personal voicemail greeting</h2><p>Phone voicemail access number/code: *97 (not your PIN). Enter the mailbox PIN after the call connects. Personal greetings below are what callers hear before leaving a message.</p></div></div>
-          <div class="panel-body">
-            <label class="field">Extension<select id="greeting-extension"><option value="">Choose an extension</option></select></label>
-            <p id="greeting-status" role="status">Choose an extension to manage its greeting.</p>
-            <audio id="greeting-preview" controls hidden aria-label="Personal greeting preview"></audio>
-            <label class="field">Your greeting audio<input id="greeting-upload" type="file" accept="audio/*" aria-describedby="greeting-upload-help"><small id="greeting-upload-help">Choose a browser-supported audio file, 0.1–120 seconds long and no larger than 20 MB. Your browser converts it to voicemail-compatible WAV before uploading (up to about 2 MB).</small></label>
-            <p class="muted">If you see <b>Upload rejected / HTTP 413</b>, ask your administrator to deploy the latest application and allow at least 3 MB uploads on the website's reverse proxy (nginx/OpenResty: <code>client_max_body_size 3m;</code>), then validate and reload that proxy. The original file limit and the converted upload limit are different.</p>
-            <p class="muted">Alternatively, dial <b>*97</b> from this extension, enter its mailbox PIN, and record a greeting in mailbox options. Without a personal greeting, callers hear the automated greeting.</p>
-            <div class="tools"><button class="btn primary" id="greeting-save" disabled>Upload greeting</button> <button class="btn ghost" id="greeting-reset" disabled>Use automated greeting</button></div>
-            <p class="muted">No personal greeting is required: Asterisk uses its automated greeting by default. Changes apply immediately to future voicemail greetings; enable voicemail in the extension's call handling.</p>
-          </div>
-        </article>
+
         <article class="panel">
           <div class="panel-head"><div><h2>Voicemail</h2><p>Listen to messages, mark them read, or delete them</p></div><span class="count" id="voicemail-count">0 messages</span></div>
           <div class="panel-body flush"><div id="voicemail-list" class="rows"></div></div>
@@ -548,6 +536,28 @@
 </aside>
 
 <!-- ================================================================== MODAL -->
+<div class="modal" id="greeting-modal" role="dialog" aria-modal="true" aria-labelledby="greeting-modal-title" aria-hidden="true">
+  <div class="modal-card">
+    <header class="modal-head">
+      <div><h2 id="greeting-modal-title">Personal voicemail greeting</h2><p>Manage the greeting for an extension on the selected phone number.</p></div>
+      <button type="button" class="icon-btn" id="greeting-modal-close" aria-label="Close greeting settings">✕</button>
+    </header>
+    <div class="modal-body">
+
+            <label class="field">Extension<select id="greeting-extension"><option value="">Choose an extension</option></select></label>
+            <p id="greeting-status" role="status">Choose an extension to manage its greeting.</p>
+            <audio id="greeting-preview" controls hidden aria-label="Personal greeting preview"></audio>
+            <label class="field">Your greeting audio<input id="greeting-upload" type="file" accept="audio/*" aria-describedby="greeting-upload-help"><small id="greeting-upload-help">Choose a browser-supported audio file, 0.1–120 seconds long and no larger than 20 MB. Your browser converts it to voicemail-compatible WAV before uploading (up to about 2 MB).</small></label>
+            <p class="muted">If you see <b>Upload rejected / HTTP 413</b>, ask your administrator to deploy the latest application and allow at least 3 MB uploads on the website's reverse proxy (nginx/OpenResty: <code>client_max_body_size 3m;</code>), then validate and reload that proxy. The original file limit and the converted upload limit are different.</p>
+            <p class="muted">Alternatively, dial <b>*97</b> from this extension, enter its mailbox PIN, and record a greeting in mailbox options. Without a personal greeting, callers hear the automated greeting.</p>
+            <div class="tools"><button class="btn primary" id="greeting-save" disabled>Upload greeting</button> <button class="btn ghost" id="greeting-reset" disabled>Use automated greeting</button></div>
+            <p class="muted">No personal greeting is required: Asterisk uses its automated greeting by default. Changes apply immediately to future voicemail greetings; enable voicemail in the extension's call handling.</p>
+
+    </div>
+    <footer class="modal-foot"><button type="button" class="btn ghost" id="greeting-modal-done">Done</button></footer>
+  </div>
+</div>
+
 <div class="modal" id="modal" aria-hidden="true">
   <div class="modal-card" id="modal-card">
     <header class="modal-head">
