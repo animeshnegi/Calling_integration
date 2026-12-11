@@ -565,6 +565,7 @@ class TelephonyConfigSync:
                 "direct_media=no", "rtp_symmetric=yes", "force_rport=yes", "rewrite_contact=yes",
                 "identify_by=username,auth_username",
                 f"set_var=OUTBOUND_CID={outbound_cid}", f"set_var=OUTBOUND_TRUNK={outbound_trunk}",
+                f"set_var=ENGINEERIP_EXTENSION={extension}",
                 f"set_var=ENGINEERIP_MAILBOX={mailbox if extension in voicemail_keys else ''}",
                 f"allow_subscribe={'yes' if extension in voicemail_keys else 'no'}",
                 *([f"mailboxes={mailbox}@engineerip", "voicemail_extension=*97"] if extension in voicemail_keys else []),
@@ -886,7 +887,15 @@ class TelephonyConfigSync:
             # garbage timeout. PJSIP_DIAL_CONTACTS() expands each endpoint to
             # its reachable contact URIs (joined with `&`), or an empty string
             # for an unregistered device. The timeout follows after the comma.
-            return [f" same => n,Dial({ring_dial_argument(key)},30)", *tail, " same => n,Hangup()"]
+            return [
+                # Authenticated extension identities are server-set endpoint
+                # variables, never the caller-supplied SIP caller ID.
+                ' same => n,GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacy)',
+                f" same => n,Stasis(engineerip,internal,{key},${{ENGINEERIP_EXTENSION}})",
+                " same => n,Hangup()",
+                " same => n(legacy),NoOp(Unbound legacy device direct dial)",
+                f" same => n,Dial({ring_dial_argument(key)},30)", *tail, " same => n,Hangup()",
+            ]
 
         def extension_route(dialed: str, key: str) -> list[str]:
             """One dialable three-digit number in this context, ringing one device."""

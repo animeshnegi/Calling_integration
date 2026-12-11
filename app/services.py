@@ -497,6 +497,33 @@ class TelephonyService:
                 return resolved
         return None
 
+    def start_internal(self, channel: dict[str, Any], destination: str, source: str) -> Call | None:
+        """Track a registered extension's direct SIP call using the ARI recorder."""
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            return None
+        existing = self.store.find_by_channel(channel_id)
+        if existing:
+            return existing
+        caller = self.settings_store.extension_row(source) if self.settings_store else None
+        target = self.settings_store.extension_row(destination) if self.settings_store else None
+        if (not caller or not target or not caller.get("active") or not target.get("active")
+                or caller.get("owner_user_id") != target.get("owner_user_id")):
+            self._hangup_quietly(channel_id)
+            return None
+        key = str(target["key"])
+        call = self.store.create(Call(
+            call_id=str(uuid.uuid4()), contact_id=None, member_id=None,
+            extension=key, phone=str(caller["key"]), direction="internal",
+            caller_id_number=str(target.get("number") or ""),
+            owner_user_id=target.get("owner_user_id"), status="ringing",
+            customer_channel_id=channel_id,
+        ))
+        self.notify_crm("call.started", call)
+        plan = self.settings_store.selected_desk_plan(key, str(target.get("number") or ""), target.get("owner_user_id"))
+        self._ring_inbound_stage(call, plan)
+        return self.store.get(call.call_id)
+
     def start_inbound(self, channel: dict[str, Any], did: str, extension: str) -> Call | None:
         current = self._resolve_inbound_extension(did, extension)
         if current is not None and not current["active"]:
@@ -1042,6 +1069,10 @@ class TelephonyService:
             return
         bridge_id = f"bridge-{current.call_id}"
         try:
+            if current.direction == "internal":
+                # Unlike provider inbound calls the calling browser/phone has
+                # not been answered yet; answer only after the destination does.
+                self.asterisk.answer_channel(current.customer_channel_id)
             self.asterisk.create_bridge(current.call_id)
             self.asterisk.add_channel_to_bridge(bridge_id, current.employee_channel_id)
             self.asterisk.add_channel_to_bridge(bridge_id, current.customer_channel_id)
@@ -1224,7 +1255,9 @@ class TelephonyService:
         call = self._call_for_channel(channel_id)
         if not call and event_type == "StasisStart":
             args = event.get("args") or []
-            if len(args) >= 3 and args[0] == "inbound":
+            if len(args) >= 3 and args[0] == "internal":
+                self.start_internal(channel, str(args[1]), str(args[2]))
+            elif len(args) >= 3 and args[0] == "inbound":
                 self.start_inbound(channel, str(args[1]), str(args[2]))
             return
         if not call:
@@ -1261,7 +1294,7 @@ class TelephonyService:
                     self._hangup_quietly(str(channel_id))
                 return
             employee_legs = [leg for leg, _ in self._leg_pairs(current)]
-            if current.direction == "inbound" and channel_id in employee_legs:
+            if current.direction in {"inbound", "internal"} and channel_id in employee_legs:
                 answered_extension = next((ext for leg, ext in self._leg_pairs(current) if leg == channel_id), current.extension)
                 others = [leg for leg in employee_legs if leg != channel_id]
                 updated = self.store.update(
@@ -1333,7 +1366,7 @@ class TelephonyService:
                     self._leg_index.pop(str(channel_id), None)
                     return
                 self._leg_index.pop(str(channel_id), None)
-                if employee_leg and call.direction == "inbound" and call.customer_channel_id:
+                if employee_leg and call.direction in {"inbound", "internal"} and call.customer_channel_id:
                     # Nobody picked up. A journey that ends in voicemail keeps
                     # the caller; one that ends in a forward number rings it
                     # with the caller still waiting; the default flow simply

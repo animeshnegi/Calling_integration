@@ -614,3 +614,63 @@ def test_explicit_empty_group_members_do_not_expand_to_entire_group(studio):
     plan = settings._plan_nodes([{'type': 'ring_group', 'group_id': str(group_id), 'extensions': [], 'timeout': 25}], owner, keys['101'], number)
     assert plan['destinations'] == []
     assert plan['ring_stages'] == []
+
+
+def test_browser_to_physical_extension_call_is_tracked_and_recorded(studio, tmp_path):
+    service, asterisk, calls, settings, owner, number, _, keys, _ = studio
+    source, destination = keys['101'], keys['102']
+    settings.set_settings({'recording_enabled': True})
+    settings.save_extension({'extension': destination, 'recording_enabled': True}, owner)
+    recordings = []
+    asterisk.start_bridge_recording = lambda *args: recordings.append(args) or {}
+    event = {'type': 'StasisStart', 'args': ['internal', destination, source],
+             'channel': {'id': 'browser-internal', 'caller': {'number': 'spoofed'}}}
+    service.handle_ari_event(event)
+    service.handle_ari_event(event)  # duplicate entry must not ring twice
+    call = calls.find_by_channel('browser-internal')
+    assert call.direction == 'internal'
+    assert call.owner_user_id == owner
+    assert call.phone == source
+    assert {ext for _, ext in asterisk.inbound_legs} == {destination}
+    assert len(asterisk.inbound_legs) == 1
+    answer = {'type': 'StasisStart', 'channel': {'id': call.employee_channel_id, 'state': 'Up'}}
+    service.handle_ari_event(answer)
+    service.handle_ari_event(answer)
+    current = calls.get(call.call_id)
+    assert current.answered
+    assert current.recording_status == 'recording'
+    assert len(recordings) == 1
+    assert 'browser-internal' in asterisk.answered
+    service.handle_ari_event({'type': 'ChannelDestroyed', 'channel': {'id': 'browser-internal'}})
+    assert calls.get(call.call_id).ended_at
+    service.handle_ari_event({'type': 'RecordingFinished', 'recording': {'name': current.recording_name, 'format': 'wav'}})
+    assert calls.get(call.call_id).recording_status == 'finalized'
+    sync = TelephonyConfigSync(settings, object(), str(tmp_path / 'pjsip.conf'))
+    assert f'Stasis(engineerip,internal,{destination},${{ENGINEERIP_EXTENSION}})' in sync.render_dialplan()
+    assert f'set_var=ENGINEERIP_EXTENSION={source}' in sync.render_pjsip('192.0.2.1')
+
+
+def test_internal_call_refuses_cross_tenant_destination(studio):
+    service, asterisk, calls, settings, _, _, _, keys, _ = studio
+    other = make_customer(settings, 'other-internal', 'Other')
+    foreign = line_setup(settings, '+13025559999', other, ('101',))['101']
+    assert service.start_internal({'id': 'foreign-internal'}, foreign, keys['101']) is None
+    assert 'foreign-internal' in asterisk.hung_up
+    assert calls.find_by_channel('foreign-internal') is None
+
+
+def test_internal_call_respects_recording_opt_out_and_voicemail(studio):
+    service, asterisk, calls, settings, owner, _, _, keys, _ = studio
+    source, destination = keys['101'], keys['102']
+    settings.set_settings({'recording_enabled': True})
+    set_handling(settings, owner, destination, action='voicemail', extra=[
+        {'type': 'voicemail', 'mailbox': destination, 'pin': '4321', 'enabled': True},
+    ])
+    call = service.start_internal({'id': 'no-answer-internal'}, destination, source)
+    service.handle_ari_event({'type': 'ChannelDestroyed', 'channel': {'id': call.employee_channel_id}})
+    assert asterisk.continued == [('no-answer-internal', 'voicemail-inbound', extension_mailbox(destination))]
+    assert calls.get(call.call_id).recording_name is None
+    second = service.start_internal({'id': 'opt-out-internal'}, destination, source)
+    service.handle_ari_event({'type': 'ChannelStateChange', 'channel': {'id': second.employee_channel_id, 'state': 'Up'}})
+    assert calls.get(second.call_id).answered
+    assert calls.get(second.call_id).recording_name is None

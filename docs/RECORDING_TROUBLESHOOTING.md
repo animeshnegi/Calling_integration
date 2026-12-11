@@ -120,3 +120,20 @@ calls before diagnosing missing audio. Recording direct dialplan calls requires
 a separate call-lifecycle/recording integration; this answer-event correction
 does not implement it. Live call IDs/logs are still required to identify the
 cause of a particular deployed incident.
+
+## Direct internal calls
+
+Registered extension/browser endpoints now carry a server-set scoped source
+identity and enter `Stasis(engineerip,internal,destination,source)` when dialing
+a local extension. The worker validates both active extensions and matching
+ownership, persists one internal call, rings the destination's endpoints, and
+answers the caller only when a destination answers. Browser and physical phone
+media profiles remain separate. The destination desk's ring/no-answer policy
+and recording opt-in apply, together with the global recording switch.
+
+Deploy the application image for both API and worker, and apply configuration
+sync (PJSIP and dialplan reload) so existing endpoints receive the new source
+variable. No Asterisk binary/image rebuild is needed. Calls from unbound legacy
+SIP device accounts and phone-dialed external carrier calls still use the legacy
+dialplan and are not integrated into this recorder. Earlier notes describing
+all internal calls as untracked apply to versions before this integration.

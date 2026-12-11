@@ -841,7 +841,8 @@ def test_webticked_extension_rings_browser_and_plain_endpoints_separately(tmp_pa
     assert block.count("Dial(${PJSIP_DIAL_CONTACTS(") == 1
     # No GotoIf fallback dance: each endpoint rings only its own contacts, so
     # an unavailable browser can never stand between the caller and the phone.
-    assert "GotoIf" not in block
+    assert 'GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacy)' in block
+    assert 'Stasis(engineerip,internal,101,${ENGINEERIP_EXTENSION})' in block
     assert "n(plain)" not in block
 
     # An extension without the WebRTC switch keeps a single, direct ring.
