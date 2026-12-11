@@ -195,3 +195,12 @@ def test_greeting_upload_exceeds_normal_api_cap_but_stays_bounded(tmp_path):
     # Unrelated API requests still retain the original global cap.
     assert client.post('/admin/api/settings', headers=headers, data=b'x' * 70000,
                        content_type='application/json').status_code == 413
+
+
+def test_greeting_modal_has_number_extension_file_sequence():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / 'web/admin.html').read_text()
+    modal = html.split('id="greeting-modal"', 1)[1].split('id="modal"', 1)[0]
+    assert modal.index('id="greeting-number"') < modal.index('id="greeting-extension"') < modal.index('id="greeting-upload"')
+    assert 'Upload troubleshooting</summary>' in modal
+    assert 'Restore default greeting' in modal

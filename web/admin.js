@@ -1393,9 +1393,7 @@ function renderScopeExtensionSelects() {
   const multiLine = new Set(pool.map(x => x.number)).size > 1;
   const option = x => `<option value="${esc(x.key || x.extension)}" title="${esc(extensionLabel(x.key || x.extension))}">${esc(extensionDigitsOf(x.extension))} — ${esc(scopeShort(x.display_name || 'Unnamed', 22))}${multiLine ? ` · ${esc(x.number)}` : ''}</option>`;
   const active = pool.filter(x => x.active).map(option).join('');
-  const previousGreetingExtension = val('greeting-extension');
-  setSelectOptions($('greeting-extension'), `<option value="">Choose an extension</option>${active}`);
-  if (previousGreetingExtension !== val('greeting-extension')) loadGreeting();
+  renderGreetingNumbers();
   setSelectOptions($('call-extension'), `<option value="">All extensions</option>${active}`);
   setSelectOptions($('recording-extension'), `<option value="">All extensions</option>${active}`);
   setSelectOptions($('voicemail-extension'), `<option value="">All mailboxes</option>${pool.filter(x => x.voicemail_enabled).map(option).join('')}`);
@@ -1651,15 +1649,38 @@ async function loadRecordings() {
 
 /* -------------------------------------------------------- 20. Voicemail */
 let greetingBusy = false;
+function renderGreetingNumbers(preferred) {
+  const select = $('greeting-number');
+  if (!select) return;
+  setSelectOptions(select, '<option value="">Select a phone number</option>' + scopeNumbers().map(row =>
+    `<option value="${esc(row.number)}">${esc(numberLabel(row))}</option>`).join(''));
+  if (preferred && [...select.options].some(option => option.value === preferred)) select.value = preferred;
+  renderGreetingExtensions();
+}
+function renderGreetingExtensions() {
+  const number = val('greeting-number');
+  const rows = (state.extensions || []).filter(row => number && row.active && String(row.number) === number
+    && (!state.is_admin || scopeOwner === null || Number(row.owner_user_id) === Number(scopeOwner)));
+  const select = $('greeting-extension');
+  const previous = select.value;
+  setSelectOptions(select, `<option value="">${!number ? 'Select a phone number first' : rows.length ? 'Select an extension' : 'No active extensions available'}</option>` + rows.map(row =>
+    `<option value="${esc(row.key || row.extension)}">${esc(extensionDigitsOf(row.extension))} — ${esc(row.display_name || 'Unnamed extension')}</option>`).join(''));
+  select.disabled = !number || !rows.length || greetingBusy;
+  $('greeting-number').disabled = greetingBusy;
+  if (previous !== select.value) $('greeting-upload').value = '';
+  $('greeting-upload').disabled = !select.value || greetingBusy;
+  if (previous !== select.value || !$('greeting-modal').classList.contains('open')) loadGreeting();
+}
 async function loadGreeting() {
   const select = $('greeting-extension');
   if (!select) return;
   const key = select.value;
   const preview = $('greeting-preview');
   preview.pause(); preview.hidden = true; preview.removeAttribute('src'); preview.load();
+  $('greeting-upload').disabled = !key || greetingBusy;
   $('greeting-save').disabled = !key || greetingBusy;
   $('greeting-reset').disabled = true;
-  $('greeting-status').textContent = key ? 'Loading greeting…' : 'Choose an extension to manage its greeting.';
+  $('greeting-status').textContent = key ? 'Loading greeting…' : 'Select a phone number and extension to manage the greeting.';
   if (!key) return;
   try {
     const url = `/admin/api/voicemail-greetings/${encodeURIComponent(key)}`;
@@ -1698,6 +1719,8 @@ async function changeGreeting(reset = false) {
   if (reset && !confirm('Remove this extension’s personal greetings and restore the automated greeting? Messages and PIN stay unchanged.')) return;
   greetingBusy = true;
   $('greeting-extension').disabled = true;
+  $('greeting-number').disabled = true;
+  $('greeting-upload').disabled = true;
   $('greeting-save').disabled = $('greeting-reset').disabled = true;
   try {
     let body;
@@ -1711,7 +1734,7 @@ async function changeGreeting(reset = false) {
     $('greeting-upload').value = '';
     notify(reset ? 'Automated greeting restored' : 'Personal greeting saved');
   } catch (error) { notify(error.message, true); }
-  finally { greetingBusy = false; $('greeting-extension').disabled = false; await loadGreeting(); }
+  finally { greetingBusy = false; renderGreetingExtensions(); await loadGreeting(); }
 }
 
 async function loadVoicemails() {
@@ -4714,7 +4737,7 @@ setInterval(() => { if (!document.hidden) refreshDeviceStatus(); }, 8000);
 // console for attention or repaints.
 setInterval(() => { if (!document.hidden) loadSystem(); }, 5000);
 
-wire('greeting-extension', 'change', loadGreeting);
+wire('greeting-extension', 'change', () => { $('greeting-upload').value = ''; loadGreeting(); });
 wire('greeting-save', 'click', () => changeGreeting(false));
 wire('greeting-reset', 'click', () => changeGreeting(true));
 
@@ -4726,6 +4749,7 @@ function closeGreetingModal() {
   $('open-greeting-modal').focus();
 }
 wire('open-greeting-modal', 'click', () => {
+  renderGreetingNumbers(chosenCustomerNumber());
   const select = $('greeting-extension');
   const mailbox = val('voicemail-extension');
   if ([...select.options].some(option => option.value === mailbox)) select.value = mailbox;
@@ -4733,8 +4757,9 @@ wire('open-greeting-modal', 'click', () => {
   $('greeting-upload').value = '';
   openOverlay('greeting-modal');
   loadGreeting();
-  select.focus();
+  $('greeting-number').focus();
 });
+wire('greeting-number', 'change', () => { $('greeting-extension').value = ''; $('greeting-upload').value = ''; renderGreetingExtensions(); loadGreeting(); });
 wire('greeting-modal-close', 'click', closeGreetingModal);
 wire('greeting-modal-done', 'click', closeGreetingModal);
 wire('greeting-modal', 'click', event => { if (event.target === $('greeting-modal')) closeGreetingModal(); });
