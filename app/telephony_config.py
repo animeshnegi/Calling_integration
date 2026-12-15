@@ -682,6 +682,7 @@ class TelephonyConfigSync:
                 "direct_media=no", "rtp_symmetric=yes", "force_rport=yes", "rewrite_contact=yes",
                 "identify_by=username,auth_username",
                 f"set_var=OUTBOUND_CID={outbound_cid}", f"set_var=OUTBOUND_TRUNK={outbound_trunk}",
+                f"set_var=ENGINEERIP_EXTENSION={extension}",
             ]
             lines.extend([
                 f"; Customer device {username}",
@@ -993,7 +994,10 @@ class TelephonyConfigSync:
             outbound.extend([
                 f"exten => {pattern},1,NoOp(Outbound ${{EXTEN}} from endpoint ${{CHANNEL(endpoint)}})",
                 ' same => n,GotoIf($["${OUTBOUND_TRUNK}"=""]?blocked)',
-                " same => n,Set(CALLERID(num)=${OUTBOUND_CID})",
+                ' same => n,GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacyout)',
+                " same => n,Stasis(engineerip,phone_outbound,${EXTEN},${ENGINEERIP_EXTENSION})",
+                " same => n,Hangup()",
+                " same => n(legacyout),Set(CALLERID(num)=${OUTBOUND_CID})",
                 " same => n,Dial(PJSIP/${EXTEN}@${OUTBOUND_TRUNK},60)",
                 " same => n,Hangup()",
                 " same => n(blocked),NoOp(No outbound number assigned to endpoint ${CHANNEL(endpoint)})",

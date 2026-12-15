@@ -497,6 +497,35 @@ class TelephonyService:
                 return resolved
         return None
 
+    def start_phone_outbound(self, channel: dict[str, Any], phone: str, extension: str) -> Call | None:
+        """Adopt the already existing registered phone leg, without calling it back."""
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            return None
+        existing = self.store.find_by_channel(channel_id)
+        if existing:
+            return existing
+        row = self.settings_store.extension_row(extension) if self.settings_store else None
+        source = self.settings_store.get_outbound_number(extension) if row and row.get("active") else None
+        if not source or not re.fullmatch(r"\+?[0-9]{4,20}", phone):
+            self._hangup_quietly(channel_id)
+            return None
+        try:
+            _, provider = self._provider_endpoint(source["provider"])
+        except Exception:
+            logger.exception("Cannot resolve outbound provider for extension %s", extension)
+            self._hangup_quietly(channel_id)
+            return None
+        call = self.store.create(Call(
+            call_id=str(uuid.uuid4()), contact_id=None, member_id=None,
+            extension=str(row["key"]), phone=phone, direction="outbound",
+            caller_id_number=source["number"], provider=provider,
+            employee_channel_id=channel_id, status="employee_answered",
+        ))
+        self.notify_crm("call.started", call)
+        self._start_customer(call)
+        return self.store.get(call.call_id)
+
     def start_internal(self, channel: dict[str, Any], destination: str, source: str) -> Call | None:
         """Track a registered extension's direct SIP call using the ARI recorder."""
         channel_id = str(channel.get("id") or "")
@@ -1073,6 +1102,12 @@ class TelephonyService:
                 # Unlike provider inbound calls the calling browser/phone has
                 # not been answered yet; answer only after the destination does.
                 self.asterisk.answer_channel(current.customer_channel_id)
+            elif (current.direction == "outbound"
+                  and current.employee_channel_id != f"{current.call_id}-employee"
+                  and not current.employee_channel_ids):
+                # Adopted phone/browser legs have not answered yet. Callback
+                # employee legs, in contrast, answered before customer dialing.
+                self.asterisk.answer_channel(current.employee_channel_id)
             self.asterisk.create_bridge(current.call_id)
             self.asterisk.add_channel_to_bridge(bridge_id, current.employee_channel_id)
             self.asterisk.add_channel_to_bridge(bridge_id, current.customer_channel_id)
@@ -1255,7 +1290,9 @@ class TelephonyService:
         call = self._call_for_channel(channel_id)
         if not call and event_type == "StasisStart":
             args = event.get("args") or []
-            if len(args) >= 3 and args[0] == "internal":
+            if len(args) >= 3 and args[0] == "phone_outbound":
+                self.start_phone_outbound(channel, str(args[1]), str(args[2]))
+            elif len(args) >= 3 and args[0] == "internal":
                 self.start_internal(channel, str(args[1]), str(args[2]))
             elif len(args) >= 3 and args[0] == "inbound":
                 self.start_inbound(channel, str(args[1]), str(args[2]))

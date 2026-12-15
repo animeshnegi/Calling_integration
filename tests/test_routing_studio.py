@@ -674,3 +674,42 @@ def test_internal_call_respects_recording_opt_out_and_voicemail(studio):
     service.handle_ari_event({'type': 'ChannelStateChange', 'channel': {'id': second.employee_channel_id, 'state': 'Up'}})
     assert calls.get(second.call_id).answered
     assert calls.get(second.call_id).recording_name is None
+
+
+@pytest.mark.parametrize('enabled', [True, False])
+def test_direct_external_phone_call_tracks_and_obeys_recording_policy(studio, enabled):
+    service, asterisk, calls, settings, owner, number, _, keys, _ = studio
+    settings.set_settings({'recording_enabled': enabled})
+    settings.save_extension({'extension': keys['101'], 'recording_enabled': True}, owner)
+    recordings = []
+    asterisk.start_bridge_recording = lambda *args: recordings.append(args) or {}
+    event = {'type': 'StasisStart', 'args': ['phone_outbound', '+13025558888', keys['101']],
+             'channel': {'id': 'direct-external'}}
+    service.handle_ari_event(event)
+    service.handle_ari_event(event)
+    call = calls.find_by_channel('direct-external')
+    assert call.direction == 'outbound'
+    assert call.caller_id_number == number
+    assert call.employee_channel_id == 'direct-external'
+    assert call.customer_channel_id
+    answer = {'type': 'StasisStart', 'channel': {'id': call.customer_channel_id, 'state': 'Up'}}
+    service.handle_ari_event(answer)
+    service.handle_ari_event(answer)
+    current = calls.get(call.call_id)
+    assert current.answered
+    assert len(recordings) == int(enabled)
+    assert 'direct-external' in asterisk.answered
+    service.handle_ari_event({'type': 'ChannelDestroyed', 'channel': {'id': 'direct-external'}})
+    assert calls.get(call.call_id).ended_at
+    if enabled:
+        service.handle_ari_event({'type': 'RecordingFinished', 'recording': {'name': current.recording_name, 'format': 'wav'}})
+        assert calls.get(call.call_id).recording_status == 'finalized'
+
+
+def test_direct_external_rejects_unknown_identity_and_invalid_destination(studio):
+    service, asterisk, calls, _, _, _, _, keys, _ = studio
+    assert service.start_phone_outbound({'id': 'invalid-source'}, '+13025558888', 'unknown') is None
+    assert service.start_phone_outbound({'id': 'invalid-number'}, '123@bad', keys['101']) is None
+    assert calls.find_by_channel('invalid-source') is None
+    assert calls.find_by_channel('invalid-number') is None
+    assert {'invalid-source', 'invalid-number'} <= set(asterisk.hung_up)

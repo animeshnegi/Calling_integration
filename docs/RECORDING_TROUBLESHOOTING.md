@@ -137,3 +137,24 @@ variable. No Asterisk binary/image rebuild is needed. Calls from unbound legacy
 SIP device accounts and phone-dialed external carrier calls still use the legacy
 dialplan and are not integrated into this recorder. Earlier notes describing
 all internal calls as untracked apply to versions before this integration.
+
+## Direct external outbound calls
+
+Bound registered SIP and browser extensions now enter the ARI service when
+dialing external numbers, using a server-set extension identity. The worker
+re-resolves the active assigned number and its provider rather than accepting
+a trunk or caller ID supplied by the handset. The existing calling leg is
+adopted without calling the employee again; it is answered after the remote
+party answers. The normal bridge recorder and finalization apply.
+
+Incoming provider calls, internal calls, console/API calls, and direct external
+calls from bound extensions are supported. Global AND per-extension recording
+opt-in still apply; this update does not enable recording without consent.
+Unbound legacy device accounts still use the legacy dialplan and must be linked
+to an extension for call tracking/recording. Earlier warnings about all direct
+external calls being excluded describe older versions.
+
+Deploy the updated application image to API and ARI worker and apply PJSIP and
+dialplan configuration sync. No Asterisk image rebuild is required. Test a new
+answered incoming and outgoing call and confirm audio playback after hangup.
+Historical audio cannot be recreated.
