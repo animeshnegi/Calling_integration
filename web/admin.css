@@ -2177,3 +2177,10 @@ label.field{margin-bottom:11px}
   .routing-recipe{justify-content:flex-start}
   .routing-destination-grid{grid-template-columns:minmax(0,1fr)}
 }
+
+/* Consistent responsive pagination across account and telephony lists. */
+.pager{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;padding:14px 18px}
+.pager label{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-3)}
+.pager select{width:auto;min-width:68px}
+.pager>span{font-size:12px;color:var(--text-3)}
+[hidden]{display:none!important}

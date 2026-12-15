@@ -1533,7 +1533,7 @@ function callTable(calls, compact = false) {
 }
 
 async function loadCalls() {
-  const params = new URLSearchParams({ limit: '50', offset: String(callOffset) });
+  const params = new URLSearchParams({ limit: String(listPageSize('call-pager')), offset: String(callOffset) });
   if (val('call-extension')) params.set('extension', val('call-extension'));
   if (val('call-status')) params.set('status', val('call-status'));
   if (val('call-search')) params.set('q', val('call-search'));
@@ -1561,20 +1561,35 @@ async function loadCalls() {
   }
 }
 
+function listPageSize(id) {
+  try { const size = Number(localStorage.getItem(`page-size:${id}`)); return [10, 25, 50, 100].includes(size) ? size : 10; }
+  catch (_) { return 10; }
+}
 function renderPager(id, total, offset, callback) {
   const target = $(id);
+  const size = listPageSize(id);
   target.innerHTML = '';
-  if (total <= 50) return;
-  const previous = document.createElement('button');
-  const next = document.createElement('button');
+  const label = document.createElement('label');
+  label.textContent = 'Rows per page ';
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', 'Rows per page');
+  [10, 25, 50, 100].forEach(value => select.add(new Option(String(value), String(value), false, value === size)));
+  select.onchange = () => {
+    try { localStorage.setItem(`page-size:${id}`, select.value); } catch (_) {}
+    callback(0);
+  };
+  label.append(select);
+  const summary = document.createElement('span');
+  summary.setAttribute('aria-live', 'polite');
+  summary.textContent = total ? `${offset + 1}–${Math.min(offset + size, total)} of ${total}` : '0 results';
+  const previous = document.createElement('button'), next = document.createElement('button');
+  previous.type = next.type = 'button';
   previous.className = next.className = 'btn ghost sm';
-  previous.textContent = '← Previous';
-  next.textContent = 'Next →';
-  previous.disabled = offset === 0;
-  next.disabled = offset + 50 >= total;
-  previous.onclick = () => callback(Math.max(0, offset - 50));
-  next.onclick = () => callback(offset + 50);
-  target.append(previous, next);
+  previous.textContent = '← Previous'; next.textContent = 'Next →';
+  previous.disabled = offset === 0; next.disabled = offset + size >= total;
+  previous.onclick = () => callback(Math.max(0, offset - size));
+  next.onclick = () => callback(offset + size);
+  target.append(label, summary, previous, next);
 }
 
 /* ------------------------------------------------------- 19. Recordings */
@@ -1591,7 +1606,7 @@ async function loadRecordings() {
     : !enabled.length
       ? 'Recording is OFF for the extensions in this scope. Open Extensions → Edit and enable “Record calls on this device”, then save and make a new answered call.'
       : `Recording enabled on ${enabled.length} of ${candidates.length} active extensions in this scope. The extension that answers must have recording enabled. Incoming, outgoing external, and extension-to-extension calls from bound SIP/browser accounts are tracked. Recording requires both the global and extension recording switches. Unbound legacy device calls are not included.`;
-  const params = new URLSearchParams({ limit: '50', offset: String(recordingOffset), recordings: 'true' });
+  const params = new URLSearchParams({ limit: String(listPageSize('recording-pager')), offset: String(recordingOffset), recordings: 'true' });
   if (val('recording-extension')) params.set('extension', val('recording-extension'));
   if (val('recording-search')) params.set('q', val('recording-search'));
   if (chosenCustomerNumber()) params.set('number', chosenCustomerNumber());
@@ -4771,3 +4786,37 @@ wire('greeting-modal', 'keydown', event => {
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
 });
+
+
+// Paginate rendered account lists without replacing their interactive nodes.
+// Server-backed Calls/Recordings use the same controls above and API offsets.
+function installListPagination(id) {
+  const host = $(id);
+  if (!host) return;
+  const pager = document.createElement('div');
+  pager.id = `${id}-pager`; pager.className = 'pager';
+  pager.setAttribute('aria-label', `${id.replaceAll('-', ' ')} pagination`);
+  host.after(pager);
+  let offset = 0, signature = '';
+  function refresh() {
+    const tableRows = [...host.querySelectorAll('tbody > tr')];
+    const groupedRows = [...host.querySelectorAll('.acc-body > .row')];
+    const rows = tableRows.length ? tableRows : groupedRows.length ? groupedRows
+      : [...host.children].filter(node => !node.matches('.empty, .error-state, .loading-state'));
+    const nextSignature = rows.map(row => row.textContent).join('\n');
+    if (signature !== nextSignature) { offset = 0; signature = nextSignature; }
+    const size = listPageSize(pager.id);
+    offset = Math.min(offset, Math.max(0, Math.ceil(rows.length / size) - 1) * size);
+    rows.forEach((row, index) => { row.hidden = index < offset || index >= offset + size; });
+    host.querySelectorAll('.acc-item').forEach(group => {
+      group.hidden = ![...group.querySelectorAll('.acc-body > .row')].some(row => !row.hidden);
+    });
+    renderPager(pager.id, rows.length, offset, value => { offset = value; refresh(); });
+  }
+  new MutationObserver(refresh).observe(host, {childList: true, subtree: true});
+  refresh();
+}
+['number-list', 'extension-list', 'sip-account-list', 'group-list', 'routing-workflow-options',
+ 'voicemail-list', 'subscription-list', 'invoice-list', 'notification-list', 'user-list',
+ 'platform-admin-list', 'api-key-list', 'webhook-list', 'webhook-delivery-list',
+ 'email-delivery-list', 'request-list', 'activity-list', 'provider-list'].forEach(installListPagination);

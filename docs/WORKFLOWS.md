@@ -192,3 +192,16 @@ phone removes display punctuation before its SIP request.
 Deploy the application image to both API and ARI worker. Direct phone calls
 must already have the tracked outbound dialplan enabled by configuration sync;
 unbound legacy device accounts should be linked to an extension first.
+
+### List pagination
+
+Admin and customer account lists provide 10, 25, 50 or 100 rows per page,
+a visible result range, and Previous/Next controls. Page-size preferences are
+stored per list in the browser. Calls and Recordings request the selected page
+size and offset from the API. Other account lists paginate their loaded filtered
+results, retaining live controls, playback and table headings. Changed results
+reset local lists to the first page. Billing subscriptions and invoices have
+independent controls. Routing destination choices and departments are paginated;
+the flow editor itself is not split across pages.
+
+Frontend control regression check: `node tests/js/pagination.cjs`.

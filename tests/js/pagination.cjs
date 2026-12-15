@@ -1,0 +1,25 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('web/admin.js', 'utf8');
+const nodes = new Map(), storage = new Map();
+function node() { return {children: [], append(...items) { this.children.push(...items); }, setAttribute() {}, add(item) { this.children.push(item); }, set innerHTML(value) { this.children = []; }}; }
+const context = {document: {createElement: node}, localStorage: {getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value)}, $: id => { if (!nodes.has(id)) nodes.set(id, node()); return nodes.get(id); }, Option: function(text, value) {this.text = text; this.value = value;}};
+vm.createContext(context);
+vm.runInContext(source.slice(source.indexOf('function listPageSize('), source.indexOf('/* ------------------------------------------------------- 19.')), context);
+let offset;
+context.renderPager('test', 26, 0, value => { offset = value; });
+let children = nodes.get('test').children;
+assert.equal(children[1].textContent, '1–10 of 26');
+assert.equal(children[2].disabled, true);
+children[3].onclick(); assert.equal(offset, 10);
+const select = children[0].children[0];
+select.value = '25'; select.onchange(); assert.equal(offset, 0);
+context.renderPager('test', 26, 25, value => { offset = value; });
+children = nodes.get('test').children;
+assert.equal(children[1].textContent, '26–26 of 26');
+assert.equal(children[3].disabled, true);
+children[2].onclick(); assert.equal(offset, 0);
+context.renderPager('test', 0, 0, () => {});
+assert.equal(nodes.get('test').children[1].textContent, '0 results');
+console.log('Pagination controls: default size, next/previous, size change, final page and empty state passed');
