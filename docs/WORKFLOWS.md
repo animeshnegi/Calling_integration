@@ -175,3 +175,20 @@ After upgrading, reselect the intended destinations and click **Save flow** for
 new calls. Existing calls retain their original routing snapshot. An explicitly
 configured later ring step or desk-forward destination still applies separately;
 remove those too if the other desk must never ring.
+
+### Dialing formatted external numbers
+
+Calls placed through the console/API or a registered extension's ARI outbound
+path normalize spaces, parentheses, periods and hyphens before dialing. For an
+extension whose active outbound caller ID begins with `+1`, a valid ten-digit
+US/Canada destination receives `+1`; eleven digits beginning with `1` receive
+`+`. For example, `(800) 444-4444`, `8004444444`, `800-444-4444`, and
+`+1 (800) 444-4444` all dial `+18004444444`. Explicit international country
+codes are preserved. Other countries' national numbers are not guessed: use
+the explicit country code. Short extension and mailbox-access codes are not
+expanded. SIP clients must send a dialable destination; the built-in browser
+phone removes display punctuation before its SIP request.
+
+Deploy the application image to both API and ARI worker. Direct phone calls
+must already have the tracked outbound dialplan enabled by configuration sync;
+unbound legacy device accounts should be linked to an extension first.

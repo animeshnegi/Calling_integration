@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .dialing import normalize_dial_number
+
 import base64
 import csv
 import hashlib
@@ -5185,8 +5187,6 @@ def register_admin(app, config, on_telephony_change=None):
             return jsonify({"error": "administrators manage the platform and do not place calls"}), 403
         data = request.get_json(silent=True) or {}
         phone = str(data.get("phone", "")).strip()
-        if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
-            return jsonify({"error": "Phone must be a valid E.164 number"}), 400
         extension = str(data.get("extension") or "").strip()
         owner = None if session.get("admin_role") == "admin" else int(session["admin_user_id"])
         available = store.list_extensions(owner)
@@ -5201,6 +5201,10 @@ def register_admin(app, config, on_telephony_change=None):
             extension = store.extension_key_for_digits(extension, owner)
         if not any(row["key"] == extension and row["active"] for row in available):
             return jsonify({"error": "Active extension is required"}), 400
+        source = store.get_outbound_number(extension)
+        phone = normalize_dial_number(phone, source["number"] if source else "")
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
+            return jsonify({"error": "Phone must include a valid country code"}), 400
         try:
             call = current_app.extensions["telephony_service"].start_outbound(
                 phone=phone, extension=extension, contact_id=data.get("contact_id"), member_id=data.get("member_id"),

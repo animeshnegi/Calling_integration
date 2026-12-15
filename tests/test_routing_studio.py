@@ -713,3 +713,11 @@ def test_direct_external_rejects_unknown_identity_and_invalid_destination(studio
     assert calls.find_by_channel('invalid-source') is None
     assert calls.find_by_channel('invalid-number') is None
     assert {'invalid-source', 'invalid-number'} <= set(asterisk.hung_up)
+
+
+@pytest.mark.parametrize('phone', ['(800) 444-4444', '8004444444', '800-444-4444', '+1 (800) 444-4444'])
+def test_phone_external_formats_are_normalized_before_origination(studio, phone):
+    service, _, _, _, _, _, _, keys, _ = studio
+    call = service.start_phone_outbound({'id': 'formatted-external'}, phone, keys['101'])
+    assert call.phone == '+18004444444'
+    assert call.customer_channel_id

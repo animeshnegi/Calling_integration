@@ -14,6 +14,7 @@ from typing import Any
 
 import requests
 
+from .dialing import normalize_dial_number
 from . import webhook_transport
 
 from .admin import (
@@ -316,6 +317,7 @@ class TelephonyService:
             raise RuntimeError("No active callback number is assigned to this extension")
         if source and provider and source["provider"] != provider:
             raise RuntimeError("The selected callback number belongs to a different provider")
+        phone = normalize_dial_number(phone, source["number"] if source else "")
         provider_endpoint, provider_name = self._provider_endpoint(source["provider"] if source else provider)
         call_id = call_id or str(uuid.uuid4())
         call = Call(
@@ -507,6 +509,7 @@ class TelephonyService:
             return existing
         row = self.settings_store.extension_row(extension) if self.settings_store else None
         source = self.settings_store.get_outbound_number(extension) if row and row.get("active") else None
+        phone = normalize_dial_number(phone, source["number"] if source else "")
         if not source or not re.fullmatch(r"\+?[0-9]{4,20}", phone):
             self._hangup_quietly(channel_id)
             return None

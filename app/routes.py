@@ -1,3 +1,4 @@
+from .dialing import normalize_dial_number
 import re
 import secrets
 from functools import wraps
@@ -113,6 +114,8 @@ def register_routes(app, service):
         provider = str(data.get("provider") or "").strip() or None
         if not phone:
             return None, (jsonify({"error": "phone is required"}), 400)
+        source = service.settings_store.get_outbound_number(extension) if service.settings_store else None
+        phone = normalize_dial_number(phone, source["number"] if source else "")
         if not E164_RE.fullmatch(phone):
             return None, (jsonify({"error": "phone must be a valid E.164 number"}), 400)
         digits = extension_digits(extension)
