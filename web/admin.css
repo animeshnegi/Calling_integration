@@ -2198,3 +2198,28 @@ label.field{margin-bottom:11px}
 #number-list .number-actions{max-width:230px;justify-content:flex-end;flex-wrap:wrap;gap:8px}
 @media(max-width:1100px){#number-list .number-row{grid-template-columns:46px minmax(180px,1fr) minmax(200px,1fr)}#number-list .number-actions{grid-column:2/-1;max-width:none;justify-content:flex-start}}
 @media(max-width:640px){#number-list{padding:8px 10px 12px}#number-list .number-row{grid-template-columns:40px minmax(0,1fr);gap:12px;padding:18px 14px}#number-list .number-icon{width:38px;height:38px;font-size:20px}#number-list .number-details,#number-list .number-actions{grid-column:1/-1}#number-list .number-title{font-size:23px}}
+
+/* Spacious extension cards and recordings with dedicated playback/actions. */
+#extension-list{padding:8px 16px 16px;display:flex;flex-direction:column;gap:12px}
+#extension-list .extension-card{grid-template-columns:52px minmax(210px,1fr) minmax(170px,.8fr);gap:18px;padding:22px;border:1px solid var(--line);border-radius:14px;align-items:start}
+#extension-list .extension-card>.row-icon{width:50px;height:50px;font-size:18px;font-weight:650;border-radius:14px}
+#extension-list .extension-identity h3{font-size:20px;line-height:1.35}
+#extension-list .extension-identity p{margin-top:8px;line-height:1.65;overflow-wrap:anywhere}
+#extension-list .extension-tags{gap:8px;align-content:start}
+#extension-list .extension-actions{grid-column:2/-1;display:flex;flex-wrap:wrap;justify-content:flex-start;gap:9px;padding-top:14px;border-top:1px solid var(--line)}
+#recording-list{padding:10px 16px}
+#recording-list .recording-group{margin-bottom:16px;border:1px solid var(--line);border-radius:14px;overflow:hidden}
+#recording-list .acc-head{padding:20px;gap:14px}
+#recording-list .recording-group-title{font-size:16px;line-height:1.45;overflow-wrap:anywhere}
+.recording-group-summary{font-size:12px;color:var(--text-3);margin-top:5px}
+#recording-list .recording-group-body{padding:0 18px 18px}
+#recording-list .recording-card{grid-template-columns:minmax(180px,1fr) minmax(180px,1fr);gap:18px;padding:22px 4px;align-items:start}
+#recording-list .recording-identity h3{font-size:21px;line-height:1.35;overflow-wrap:anywhere}
+#recording-list .recording-identity p{margin-top:8px;font-size:13px}
+.recording-status{justify-self:end;text-align:right;min-width:0}
+.recording-status .cell-sub{margin-top:9px;line-height:1.6;overflow-wrap:anywhere}
+.recording-playback{grid-column:1/-1;display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:16px;border:1px solid var(--line);border-radius:12px;min-width:0}
+.recording-playback audio{flex:1 1 260px;min-width:0;max-width:100%;height:42px}
+.recording-playback .wave{display:none}
+.recording-error{color:var(--bad);font-size:12px;line-height:1.7;flex:1 1 260px;overflow-wrap:anywhere}
+@media(max-width:700px){#extension-list{padding:8px 10px}#extension-list .extension-card{grid-template-columns:44px minmax(0,1fr);padding:18px 14px;gap:14px}#extension-list .extension-card>.row-icon{width:42px;height:42px}#extension-list .extension-tags,#extension-list .extension-actions{grid-column:1/-1}#recording-list{padding:8px}#recording-list .recording-card{grid-template-columns:minmax(0,1fr);gap:14px}#recording-list .recording-status{justify-self:start;text-align:left}#recording-list .recording-playback{padding:12px}#recording-list .acc-head{padding:16px}#recording-list .recording-group-body{padding:0 12px 12px}}

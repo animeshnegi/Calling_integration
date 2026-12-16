@@ -759,11 +759,11 @@ function renderExtensions() {
     .filter(x => `${x.extension} ${x.display_name} ${x.sip_username}`.toLowerCase().includes(query));
   $('extension-count').textContent = `${rows.length} extension${rows.length === 1 ? '' : 's'}`;
   const card = x => `
-    <div class="row">
+    <div class="row extension-card">
       <span class="row-icon">${esc(extensionDigitsOf(x.extension))}</span>
-      <div><h3>${esc(x.display_name || `Extension ${extensionDigitsOf(x.extension)}`)}</h3>
+      <div class="extension-identity"><span class="number-eyebrow">Extension ${esc(extensionDigitsOf(x.extension))}</span><h3>${esc(x.display_name || `Extension ${extensionDigitsOf(x.extension)}`)}</h3>
         <p>SIP username: ${esc(x.sip_username)} · ${esc(extensionLabel(x.extension))}</p></div>
-      <div class="tags">
+      <div class="tags extension-tags">
         ${x.active ? tag('Active', 'on') : tag('Disabled', 'off')}
         ${x.recording_enabled
           ? (platformRecordingAllowed() ? tag('Recording on', 'on') : tag('Recording paused', 'warn'))
@@ -771,7 +771,8 @@ function renderExtensions() {
         ${x.voicemail_enabled ? tag('Voicemail on', 'info') : tag('Voicemail off')}
         ${x.webrtc_enabled ? tag('Browser phone', 'info') : ''}
       </div>
-      <div class="row-actions">
+      <div class="row-actions extension-actions">
+        ${x.webrtc_enabled ? `<button class="btn primary sm" data-softphone="${esc(x.key || x.extension)}" title="Open this extension in a separate softphone window">Open softphone ↗</button>` : ''}
         <button class="btn ghost sm" data-extension-credentials="${esc(x.key || x.extension)}">Credentials</button>
         <button class="btn ghost sm" data-extension-flow="${x.extension}">Call flow</button>
         <button class="btn ghost sm" data-edit-extension="${esc(x.key || x.extension)}">Edit</button>
@@ -1629,24 +1630,24 @@ async function loadRecordings() {
     $('recording-count').textContent = `${calls.length} recording${calls.length === 1 ? '' : 's'}`;
     const groups = groupBy(calls, x => x.extension);
     paint('recording-list', Object.entries(groups).map(([ext, items]) => `
-      <div class="acc-item open">
+      <div class="acc-item open recording-group">
         <div class="acc-head">
           <span class="row-icon">◉</span>
-          <div><h3 style="font-size:13px">Extension ${esc(ext)} · ${esc(extensionName(ext))}</h3>
-            <p style="font-size:11px;color:var(--text-3)">${items.length} recording${items.length === 1 ? '' : 's'}</p></div>
+          <div><h3 class="recording-group-title">Extension ${esc(ext)} · ${esc(extensionName(ext))}</h3>
+            <p class="recording-group-summary">${items.length} recording${items.length === 1 ? '' : 's'}</p></div>
           <span class="chev">›</span>
         </div>
-        <div class="acc-body" style="padding:0 18px 16px">${items.map(x => `
-          <div class="row rec-row" style="grid-template-columns:minmax(150px,1fr) minmax(140px,auto) minmax(240px,1.4fr)">
-            <div><h3>${esc(x.phone)}</h3><p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
-            <div>${statusPill(x.recording_status, `rec-${x.call_id}`)}<span class="cell-sub">Call ${esc(x.call_id)}</span></div>
-            <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+        <div class="acc-body recording-group-body">${items.map(x => `
+          <div class="row rec-row recording-card">
+            <div class="recording-identity"><span class="number-eyebrow">${esc(x.direction || 'Call')} call</span><h3>${esc(x.phone)}</h3><p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
+            <div class="recording-status">${statusPill(x.recording_status, `rec-${x.call_id}`)}<span class="cell-sub">Call ${esc(x.call_id)}</span></div>
+            <div class="recording-playback">
               ${waveform()}
               ${['finalized','available'].includes(x.recording_status)
                 ? `<audio controls preload="none" src="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file"></audio>
                    <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file?download=1">Download</a>`
                 : x.recording_status === 'failed'
-                  ? `<small style="color:var(--danger)">${esc(x.recording_error || 'Recording failed. Check the ARI worker and Asterisk recording logs for this call ID. The worker will check for recoverable saved audio.')}</small>`
+                  ? `<small class="recording-error">${esc(x.recording_error || 'Recording failed. Check the ARI worker and Asterisk recording logs for this call ID. The worker will check for recoverable saved audio.')}</small>`
                   : '<small style="color:var(--text-3)">Audio becomes available after finalisation.</small>'}
               ${x.ended_at && !['recording','finalizing','deleted'].includes(x.recording_status) ? `<button class="btn danger sm" data-delete-recording="${esc(x.call_id)}">Delete</button>` : ''}
             </div>
