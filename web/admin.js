@@ -818,21 +818,21 @@ function renderNumbers() {
     const onLine = extensionsOnLine(x.number);
     const expiring = x.discontinue_at && x.discontinue_at <= new Date().toISOString().slice(0, 10);
     return `
-    <div class="row">
-      <span class="row-icon">☎</span>
-      <div><h3>${esc(x.number)}</h3><p>${esc(owner?.company_name || owner?.username || 'Platform unassigned')}</p></div>
-      <div>
-        <p style="font-size:12px;color:var(--text-2)">${state.is_admin ? esc(sip?.label || 'No device linked') : 'Managed by EIP'}${onLine.length ? ` · ${esc(onLine.map(row => extensionDigitsOf(row.extension)).join(', '))}` : ''}</p>
-        <div class="tags" style="margin-top:7px">
+    <div class="row number-row">
+      <span class="row-icon number-icon" aria-hidden="true">☎</span>
+      <div class="number-identity"><span class="number-eyebrow">Phone number</span><h3 class="number-title">${esc(x.number)}</h3><p class="number-owner">${esc(owner?.company_name || owner?.username || 'Unassigned number')}</p>${x.description ? `<p class="number-description">${esc(x.description)}</p>` : ''}</div>
+      <div class="number-details">
+        <p class="number-device">${state.is_admin ? esc(sip?.label || 'No device linked') : 'Managed by EIP'}${onLine.length ? ` · ${esc(onLine.map(row => extensionDigitsOf(row.extension)).join(', '))}` : ''}</p>
+        <div class="tags number-tags">
           ${x.active ? tag('Active', 'on') : tag('Disabled', 'off')}
-          ${tag(x.inbound_extension ? `Primary desk ${extensionDigitsOf(x.inbound_extension)}` : savedFlowFor('number', x.number) ? 'Shared number flow' : 'No journey yet', 'info')}
+          ${tag(x.inbound_extension ? `Primary extension ${extensionDigitsOf(x.inbound_extension)}` : savedFlowFor('number', x.number) ? 'Shared number flow' : 'Routing not configured', 'info')}
           ${onLine.length ? tag(`${onLine.length} extension${onLine.length === 1 ? '' : 's'} on this number`, 'violet') : ''}
           ${tag(`${money(x.monthly_price_cents ?? 500)}/month`)}
           ${x.default_outbound ? tag('Default caller ID', 'violet') : ''}
           ${x.discontinue_at ? tag(`Ends ${fmtDay(x.discontinue_at)}`, expiring ? 'off' : 'warn') : ''}
         </div>
       </div>
-      <div class="row-actions">
+      <div class="row-actions number-actions">
         ${x.owner_user_id
           ? `<button class="btn ghost sm" data-number-flow="${esc(x.number)}">Number flow</button>`
           : ''}
