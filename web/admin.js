@@ -76,7 +76,6 @@ const pageMeta = {
   dashboard: ['Overview', 'Your telephony environment at a glance'],
   users: ['Customers', 'Open a customer to manage everything they own in one place'],
   numbers: ['Numbers', 'Ownership, assignment and outbound caller ID'],
-  sipaccounts: ['Devices & SIP', 'Credentials, connected devices and live registration'],
   extensions: ['Extensions', 'Internal destinations grouped by customer'],
   routing: ['Call Routing', 'Number journeys & extension call handling'],
   calls: ['Calls', 'Inbound and outbound activity across extensions'],
@@ -99,14 +98,14 @@ const CUSTOMER_BLOCKED = ['users', 'providers', 'email', 'settings', 'requests',
 /* ------------------------------------------------------------ 3. Transport */
 async function api(path, options = {}) {
   const headers = { ...(options.headers || {}) };
-  if (options.body) headers['Content-Type'] = 'application/json';
+  if (options.body && !(options.body instanceof FormData)) headers['Content-Type'] = 'application/json';
   if (csrf && options.method && !['GET', 'HEAD'].includes(options.method)) headers['X-CSRF-Token'] = csrf;
   const response = await fetch(path, { ...options, headers });
   let data = {};
   try { data = await response.json(); } catch { /* empty body is valid for deletes */ }
   if (response.status === 401) { location = '/login'; throw Error('Login required'); }
   if (data.csrf_token) csrf = data.csrf_token;
-  if (!response.ok) throw Error(data.error || `Request failed (${response.status})`);
+  if (!response.ok) throw Error(data.error || (response.status === 413 ? 'Upload rejected: request too large. For voicemail greetings, update the application and set the reverse proxy upload limit to at least 3 MB.' : `Request failed (${response.status})`));
   return data;
 }
 
@@ -213,6 +212,7 @@ function kv(label, value, cls = '') {
 
 /* --------------------------------------------------------- 5. Navigation */
 function showPage(name) {
+  if (name === 'sipaccounts') name = 'extensions'; // old bookmarks
   if (!pageMeta[name]) name = 'dashboard';
   if (!state.is_admin && CUSTOMER_BLOCKED.includes(name)) name = 'dashboard';
   if (name === 'users' && !state.is_admin) name = 'dashboard';
@@ -426,11 +426,11 @@ async function refreshDeviceStatus() {
     // A registration change is worth showing, but it must arrive as a status
     // pill flipping over, not as the whole list rebuilding itself.
     quietly(() => {
-      if (ownChanged && currentPage === 'sipaccounts') renderSipAccounts();
+      if (ownChanged && currentPage === 'extensions') renderSipAccounts();
       // The extensions page paints rows, the device page paints the customer's
       // extension cards: a registration change has to reach whichever is open.
       if (extensionsChanged) {
-        if (currentPage === 'sipaccounts') renderSipAccounts();
+        if (currentPage === 'extensions') renderSipAccounts();
         if (currentPage === 'extensions') renderExtensions();
       }
       if (workspace && $('workspace').classList.contains('open')) {
@@ -438,7 +438,7 @@ async function refreshDeviceStatus() {
         const workspaceExtensionsChanged = applyExtensions(workspace.extensions);
         updateWsDeviceChip();
         syncDeviceChip('#customer-status', state.sip_accounts);
-        if ((changed || workspaceExtensionsChanged) && (wsTab === 'devices' || wsTab === 'overview')) renderWsTab(wsTab);
+        if ((changed || workspaceExtensionsChanged) && (wsTab === 'extensions' || wsTab === 'overview')) renderWsTab(wsTab);
       } else if (ownChanged) {
         syncDeviceChip('#customer-status', state.sip_accounts);
       }
@@ -759,11 +759,11 @@ function renderExtensions() {
     .filter(x => `${x.extension} ${x.display_name} ${x.sip_username}`.toLowerCase().includes(query));
   $('extension-count').textContent = `${rows.length} extension${rows.length === 1 ? '' : 's'}`;
   const card = x => `
-    <div class="row">
+    <div class="row extension-card">
       <span class="row-icon">${esc(extensionDigitsOf(x.extension))}</span>
-      <div><h3>${esc(x.display_name || `Extension ${extensionDigitsOf(x.extension)}`)}</h3>
+      <div class="extension-identity"><span class="number-eyebrow">Extension ${esc(extensionDigitsOf(x.extension))}</span><h3>${esc(x.display_name || `Extension ${extensionDigitsOf(x.extension)}`)}</h3>
         <p>SIP username: ${esc(x.sip_username)} · ${esc(extensionLabel(x.extension))}</p></div>
-      <div class="tags">
+      <div class="tags extension-tags">
         ${x.active ? tag('Active', 'on') : tag('Disabled', 'off')}
         ${x.recording_enabled
           ? (platformRecordingAllowed() ? tag('Recording on', 'on') : tag('Recording paused', 'warn'))
@@ -771,7 +771,8 @@ function renderExtensions() {
         ${x.voicemail_enabled ? tag('Voicemail on', 'info') : tag('Voicemail off')}
         ${x.webrtc_enabled ? tag('Browser phone', 'info') : ''}
       </div>
-      <div class="row-actions">
+      <div class="row-actions extension-actions">
+        ${x.webrtc_enabled ? `<button class="btn primary sm" data-softphone="${esc(x.key || x.extension)}" title="Open this extension in a separate softphone window">Open softphone ↗</button>` : ''}
         <button class="btn ghost sm" data-extension-credentials="${esc(x.key || x.extension)}">Credentials</button>
         <button class="btn ghost sm" data-extension-flow="${x.extension}">Call flow</button>
         <button class="btn ghost sm" data-edit-extension="${esc(x.key || x.extension)}">Edit</button>
@@ -818,21 +819,21 @@ function renderNumbers() {
     const onLine = extensionsOnLine(x.number);
     const expiring = x.discontinue_at && x.discontinue_at <= new Date().toISOString().slice(0, 10);
     return `
-    <div class="row">
-      <span class="row-icon">☎</span>
-      <div><h3>${esc(x.number)}</h3><p>${esc(owner?.company_name || owner?.username || 'Platform unassigned')}</p></div>
-      <div>
-        <p style="font-size:12px;color:var(--text-2)">${state.is_admin ? esc(sip?.label || 'No device linked') : 'Managed by EIP'}${onLine.length ? ` · ${esc(onLine.map(row => extensionDigitsOf(row.extension)).join(', '))}` : ''}</p>
-        <div class="tags" style="margin-top:7px">
+    <div class="row number-row">
+      <span class="row-icon number-icon" aria-hidden="true">☎</span>
+      <div class="number-identity"><span class="number-eyebrow">Phone number</span><h3 class="number-title">${esc(x.number)}</h3><p class="number-owner">${esc(owner?.company_name || owner?.username || 'Unassigned number')}</p>${x.description ? `<p class="number-description">${esc(x.description)}</p>` : ''}</div>
+      <div class="number-details">
+        <p class="number-device">${state.is_admin ? esc(sip?.label || 'No device linked') : 'Managed by EIP'}${onLine.length ? ` · ${esc(onLine.map(row => extensionDigitsOf(row.extension)).join(', '))}` : ''}</p>
+        <div class="tags number-tags">
           ${x.active ? tag('Active', 'on') : tag('Disabled', 'off')}
-          ${tag(x.inbound_extension ? `Primary desk ${extensionDigitsOf(x.inbound_extension)}` : savedFlowFor('number', x.number) ? 'Shared number flow' : 'No journey yet', 'info')}
+          ${tag(x.inbound_extension ? `Primary extension ${extensionDigitsOf(x.inbound_extension)}` : savedFlowFor('number', x.number) ? 'Shared number flow' : 'Routing not configured', 'info')}
           ${onLine.length ? tag(`${onLine.length} extension${onLine.length === 1 ? '' : 's'} on this number`, 'violet') : ''}
           ${tag(`${money(x.monthly_price_cents ?? 500)}/month`)}
           ${x.default_outbound ? tag('Default caller ID', 'violet') : ''}
           ${x.discontinue_at ? tag(`Ends ${fmtDay(x.discontinue_at)}`, expiring ? 'off' : 'warn') : ''}
         </div>
       </div>
-      <div class="row-actions">
+      <div class="row-actions number-actions">
         ${x.owner_user_id
           ? `<button class="btn ghost sm" data-number-flow="${esc(x.number)}">Number flow</button>`
           : ''}
@@ -1246,7 +1247,7 @@ function renderMyRequests() {
   const steps = [
     ['request', 'Request a number', rows.some(r => r.request_type === 'number'), requestPage],
     ['number', 'Number assigned', !!state.phone_numbers.length, 'numbers'],
-    ['sip', 'Register a device', hasDevice, 'sipaccounts'],
+    ['sip', 'Register a device', hasDevice, 'extensions'],
     ['extensions', 'Extensions', !!state.extensions.length, 'extensions'],
     // A customer designs extension and group flows; number-level flows are
     // provisioned for them, so either kind means routing is in place.
@@ -1393,6 +1394,7 @@ function renderScopeExtensionSelects() {
   const multiLine = new Set(pool.map(x => x.number)).size > 1;
   const option = x => `<option value="${esc(x.key || x.extension)}" title="${esc(extensionLabel(x.key || x.extension))}">${esc(extensionDigitsOf(x.extension))} — ${esc(scopeShort(x.display_name || 'Unnamed', 22))}${multiLine ? ` · ${esc(x.number)}` : ''}</option>`;
   const active = pool.filter(x => x.active).map(option).join('');
+  renderGreetingNumbers();
   setSelectOptions($('call-extension'), `<option value="">All extensions</option>${active}`);
   setSelectOptions($('recording-extension'), `<option value="">All extensions</option>${active}`);
   setSelectOptions($('voicemail-extension'), `<option value="">All mailboxes</option>${pool.filter(x => x.voicemail_enabled).map(option).join('')}`);
@@ -1463,7 +1465,7 @@ function renderRecordingSwitch() {
   const help = $('recording-platform-help');
   if (help) {
     help.textContent = enabled
-      ? 'On. A device records while its own switch is on — the customer sets that per device under Devices & SIP. Switch this off to stop every recording immediately.'
+      ? 'On. A device records while its own switch is on — the customer sets that per device under Extensions. Switch this off to stop every recording immediately.'
       : 'Off. No device records, whatever a customer set on their own extension. Switch it on to let each device follow its own switch again.';
   }
 }
@@ -1473,7 +1475,7 @@ function renderRecordingSwitch() {
    went and reports what is configured. */
 function renderSettings() {
   const rows = [
-    ['Recording', 'Each device records only when its own switch is on, and only while the platform switch above is on. The customer turns the device switch on under Devices & SIP.', '◉'],
+    ['Recording', 'Each device records only when its own switch is on, and only while the platform switch above is on. The customer turns the device switch on under Extensions.', '◉'],
     ['Call defaults', "Each customer chooses the extension an API call uses and where an unmatched number lands, on their Numbers page.", '☎'],
   ];
   const legacy = state.settings || {};
@@ -1532,7 +1534,7 @@ function callTable(calls, compact = false) {
 }
 
 async function loadCalls() {
-  const params = new URLSearchParams({ limit: '50', offset: String(callOffset) });
+  const params = new URLSearchParams({ limit: String(listPageSize('call-pager')), offset: String(callOffset) });
   if (val('call-extension')) params.set('extension', val('call-extension'));
   if (val('call-status')) params.set('status', val('call-status'));
   if (val('call-search')) params.set('q', val('call-search'));
@@ -1560,20 +1562,35 @@ async function loadCalls() {
   }
 }
 
+function listPageSize(id) {
+  try { const size = Number(localStorage.getItem(`page-size:${id}`)); return [10, 25, 50, 100].includes(size) ? size : 10; }
+  catch (_) { return 10; }
+}
 function renderPager(id, total, offset, callback) {
   const target = $(id);
+  const size = listPageSize(id);
   target.innerHTML = '';
-  if (total <= 50) return;
-  const previous = document.createElement('button');
-  const next = document.createElement('button');
+  const label = document.createElement('label');
+  label.textContent = 'Rows per page ';
+  const select = document.createElement('select');
+  select.setAttribute('aria-label', 'Rows per page');
+  [10, 25, 50, 100].forEach(value => select.add(new Option(String(value), String(value), false, value === size)));
+  select.onchange = () => {
+    try { localStorage.setItem(`page-size:${id}`, select.value); } catch (_) {}
+    callback(0);
+  };
+  label.append(select);
+  const summary = document.createElement('span');
+  summary.setAttribute('aria-live', 'polite');
+  summary.textContent = total ? `${offset + 1}–${Math.min(offset + size, total)} of ${total}` : '0 results';
+  const previous = document.createElement('button'), next = document.createElement('button');
+  previous.type = next.type = 'button';
   previous.className = next.className = 'btn ghost sm';
-  previous.textContent = '← Previous';
-  next.textContent = 'Next →';
-  previous.disabled = offset === 0;
-  next.disabled = offset + 50 >= total;
-  previous.onclick = () => callback(Math.max(0, offset - 50));
-  next.onclick = () => callback(offset + 50);
-  target.append(previous, next);
+  previous.textContent = '← Previous'; next.textContent = 'Next →';
+  previous.disabled = offset === 0; next.disabled = offset + size >= total;
+  previous.onclick = () => callback(Math.max(0, offset - size));
+  next.onclick = () => callback(offset + size);
+  target.append(label, summary, previous, next);
 }
 
 /* ------------------------------------------------------- 19. Recordings */
@@ -1582,7 +1599,15 @@ function waveform() {
 }
 
 async function loadRecordings() {
-  const params = new URLSearchParams({ limit: '50', offset: String(recordingOffset), recordings: 'true' });
+  const hint = $('recording-policy-hint');
+  const candidates = (scopeExtensions() ?? state.extensions ?? []).filter(row => row.active);
+  const enabled = candidates.filter(row => row.recording_enabled);
+  if (hint) hint.textContent = !platformRecordingAllowed()
+    ? 'Recording is OFF at platform level. An administrator must enable it in Settings; the answering extension must also opt in.'
+    : !enabled.length
+      ? 'Recording is OFF for the extensions in this scope. Open Extensions → Edit and enable “Record calls on this device”, then save and make a new answered call.'
+      : `Recording enabled on ${enabled.length} of ${candidates.length} active extensions in this scope. The extension that answers must have recording enabled. Incoming, outgoing external, and extension-to-extension calls from bound SIP/browser accounts are tracked. Recording requires both the global and extension recording switches. Unbound legacy device calls are not included.`;
+  const params = new URLSearchParams({ limit: String(listPageSize('recording-pager')), offset: String(recordingOffset), recordings: 'true' });
   if (val('recording-extension')) params.set('extension', val('recording-extension'));
   if (val('recording-search')) params.set('q', val('recording-search'));
   if (chosenCustomerNumber()) params.set('number', chosenCustomerNumber());
@@ -1605,25 +1630,26 @@ async function loadRecordings() {
     $('recording-count').textContent = `${calls.length} recording${calls.length === 1 ? '' : 's'}`;
     const groups = groupBy(calls, x => x.extension);
     paint('recording-list', Object.entries(groups).map(([ext, items]) => `
-      <div class="acc-item open">
+      <div class="acc-item open recording-group">
         <div class="acc-head">
           <span class="row-icon">◉</span>
-          <div><h3 style="font-size:13px">Extension ${esc(ext)} · ${esc(extensionName(ext))}</h3>
-            <p style="font-size:11px;color:var(--text-3)">${items.length} recording${items.length === 1 ? '' : 's'}</p></div>
+          <div><h3 class="recording-group-title">Extension ${esc(extensionDigitsOf(ext))} · ${esc(extensionName(ext))}</h3>
+            <p class="recording-group-summary">${esc(extensionNumberOf(ext) || '')} · ${items.length} recording${items.length === 1 ? '' : 's'}</p></div>
           <span class="chev">›</span>
         </div>
-        <div class="acc-body" style="padding:0 18px 16px">${items.map(x => `
-          <div class="row rec-row" style="grid-template-columns:minmax(150px,1fr) minmax(140px,auto) minmax(240px,1.4fr)">
-            <div><h3>${esc(x.phone)}</h3><p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
-            <div>${statusPill(x.recording_status, `rec-${x.call_id}`)}<span class="cell-sub">Call ${esc(x.call_id)}</span></div>
-            <div style="display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+        <div class="acc-body recording-group-body">${items.map(x => `
+          <div class="row rec-row recording-card">
+            <div class="recording-identity"><span class="number-eyebrow">${esc(x.direction || 'Call')} call</span><h3>${esc(x.direction === 'internal' ? `Extension ${extensionDigitsOf(x.phone)}` : x.phone)}</h3><p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
+            <div class="recording-status">${statusPill(x.recording_status, `rec-${x.call_id}`)}<span class="cell-sub">Call ${esc(x.call_id)}</span></div>
+            <div class="recording-playback">
               ${waveform()}
-              ${x.recording_status === 'finalized'
+              ${['finalized','available'].includes(x.recording_status)
                 ? `<audio controls preload="none" src="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file"></audio>
-                   <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file">Download</a>`
+                   <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file?download=1">Download</a>`
                 : x.recording_status === 'failed'
-                  ? '<small style="color:var(--danger)">Recording failed. No playable audio is available; check the ARI worker and Asterisk recording logs for this call ID.</small>'
+                  ? `<small class="recording-error">${esc(x.recording_error || 'Recording failed. Check the ARI worker and Asterisk recording logs for this call ID. The worker will check for recoverable saved audio.')}</small>`
                   : '<small style="color:var(--text-3)">Audio becomes available after finalisation.</small>'}
+              ${x.ended_at && !['recording','finalizing','deleted'].includes(x.recording_status) ? `<button class="btn danger sm" data-delete-recording="${esc(x.call_id)}">Delete</button>` : ''}
             </div>
           </div>`).join('')}</div>
       </div>`).join('') || empty('No recordings found', 'Try another extension, or complete a recorded call.', '◉'));
@@ -1638,6 +1664,95 @@ async function loadRecordings() {
 }
 
 /* -------------------------------------------------------- 20. Voicemail */
+let greetingBusy = false;
+function renderGreetingNumbers(preferred) {
+  const select = $('greeting-number');
+  if (!select) return;
+  setSelectOptions(select, '<option value="">Select a phone number</option>' + scopeNumbers().map(row =>
+    `<option value="${esc(row.number)}">${esc(numberLabel(row))}</option>`).join(''));
+  if (preferred && [...select.options].some(option => option.value === preferred)) select.value = preferred;
+  renderGreetingExtensions();
+}
+function renderGreetingExtensions() {
+  const number = val('greeting-number');
+  const rows = (state.extensions || []).filter(row => number && row.active && String(row.number) === number
+    && (!state.is_admin || scopeOwner === null || Number(row.owner_user_id) === Number(scopeOwner)));
+  const select = $('greeting-extension');
+  const previous = select.value;
+  setSelectOptions(select, `<option value="">${!number ? 'Select a phone number first' : rows.length ? 'Select an extension' : 'No active extensions available'}</option>` + rows.map(row =>
+    `<option value="${esc(row.key || row.extension)}">${esc(extensionDigitsOf(row.extension))} — ${esc(row.display_name || 'Unnamed extension')}</option>`).join(''));
+  select.disabled = !number || !rows.length || greetingBusy;
+  $('greeting-number').disabled = greetingBusy;
+  if (previous !== select.value) $('greeting-upload').value = '';
+  $('greeting-upload').disabled = !select.value || greetingBusy;
+  if (previous !== select.value || !$('greeting-modal').classList.contains('open')) loadGreeting();
+}
+async function loadGreeting() {
+  const select = $('greeting-extension');
+  if (!select) return;
+  const key = select.value;
+  const preview = $('greeting-preview');
+  preview.pause(); preview.hidden = true; preview.removeAttribute('src'); preview.load();
+  $('greeting-upload').disabled = !key || greetingBusy;
+  $('greeting-save').disabled = !key || greetingBusy;
+  $('greeting-reset').disabled = true;
+  $('greeting-status').textContent = key ? 'Loading greeting…' : 'Select a phone number and extension to manage the greeting.';
+  if (!key) return;
+  try {
+    const url = `/admin/api/voicemail-greetings/${encodeURIComponent(key)}`;
+    const data = await api(url);
+    if (select.value !== key) return;
+    $('greeting-status').textContent = data.custom ? 'Personal greeting is active.' : 'Automated greeting is active (no personal greeting set).';
+    $('greeting-reset').disabled = !data.custom || greetingBusy;
+    if (data.custom) { preview.src = `${url}/file?t=${Date.now()}`; preview.hidden = false; }
+  } catch (error) { if (select.value === key) $('greeting-status').textContent = error.message; }
+}
+
+async function greetingWav(file) {
+  if (file.size > 20 * 1024 * 1024) throw Error('Audio file must be smaller than 20 MB');
+  const context = new AudioContext();
+  let decoded;
+  try { decoded = await context.decodeAudioData(await file.arrayBuffer()); }
+  finally { await context.close(); }
+  if (decoded.duration < 0.1 || decoded.duration > 120) throw Error('Greeting must be between 0.1 and 120 seconds');
+  const render = new OfflineAudioContext(1, Math.ceil(decoded.duration * 8000), 8000);
+  const source = render.createBufferSource(); source.buffer = decoded;
+  source.connect(render.destination); source.start();
+  const samples = (await render.startRendering()).getChannelData(0);
+  const buffer = new ArrayBuffer(44 + samples.length * 2), view = new DataView(buffer);
+  const text = (offset, value) => [...value].forEach((character, i) => view.setUint8(offset + i, character.charCodeAt(0)));
+  text(0, 'RIFF'); view.setUint32(4, buffer.byteLength - 8, true); text(8, 'WAVE'); text(12, 'fmt ');
+  view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 8000, true); view.setUint32(28, 16000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  text(36, 'data'); view.setUint32(40, samples.length * 2, true);
+  samples.forEach((value, i) => { const v = Math.max(-1, Math.min(1, value)); view.setInt16(44 + i * 2, v * (v < 0 ? 32768 : 32767), true); });
+  return new Blob([buffer], {type:'audio/wav'});
+}
+
+async function changeGreeting(reset = false) {
+  const key = val('greeting-extension');
+  if (!key || greetingBusy) return;
+  if (reset && !confirm('Remove this extension’s personal greetings and restore the automated greeting? Messages and PIN stay unchanged.')) return;
+  greetingBusy = true;
+  $('greeting-extension').disabled = true;
+  $('greeting-number').disabled = true;
+  $('greeting-upload').disabled = true;
+  $('greeting-save').disabled = $('greeting-reset').disabled = true;
+  try {
+    let body;
+    if (!reset) {
+      const file = $('greeting-upload').files[0];
+      if (!file) throw Error('Choose your greeting audio first');
+      $('greeting-status').textContent = 'Preparing and uploading greeting…';
+      body = new FormData(); body.append('greeting', await greetingWav(file), 'greeting.wav');
+    }
+    await api(`/admin/api/voicemail-greetings/${encodeURIComponent(key)}`, {method:reset ? 'DELETE' : 'POST', body});
+    $('greeting-upload').value = '';
+    notify(reset ? 'Automated greeting restored' : 'Personal greeting saved');
+  } catch (error) { notify(error.message, true); }
+  finally { greetingBusy = false; renderGreetingExtensions(); await loadGreeting(); }
+}
+
 async function loadVoicemails() {
   const params = new URLSearchParams();
   if (val('voicemail-extension')) params.set('extension', val('voicemail-extension'));
@@ -2206,14 +2321,14 @@ function renderDeskHandling() {
   $('flow-nodes').innerHTML = `<div class="desk-editor">
     <div class="desk-policy">
       <section class="handling-card"><header><span class="handling-step">01</span><div><h4>Ring this device</h4><p>All registered phones for this extension.</p></div><label class="routing-toggle"><input id="desk-ring-enabled" type="checkbox" ${ring.ring_enabled !== false ? 'checked' : ''}><span>Ring device</span></label></header>
-        <div class="handling-body"><label class="field">Ring for<select id="desk-ring-timeout">${[10,15,20,25,30,45,60,90,120,...(ring.timeout && ![10,15,20,25,30,45,60,90,120].includes(Number(ring.timeout)) ? [Number(ring.timeout)] : [])].sort((a,b)=>a-b).map(seconds => `<option value="${seconds}" ${Number(ring.timeout || 25) === seconds ? 'selected' : ''}>${seconds} seconds</option>`).join('')}</select></label><p class="routing-field-note" id="desk-ring-note">When ringing is off, the no-answer action runs immediately.</p></div>
+        <div class="handling-body"><label class="field">Ring for<select id="desk-ring-timeout">${[5,10,15,20,25,30,45,60,90,120,...(ring.timeout && ![5,10,15,20,25,30,45,60,90,120].includes(Number(ring.timeout)) ? [Number(ring.timeout)] : [])].sort((a,b)=>a-b).map(seconds => `<option value="${seconds}" ${Number(ring.timeout || 25) === seconds ? 'selected' : ''}>${seconds} seconds</option>`).join('')}</select></label><p class="routing-field-note" id="desk-ring-note">When ringing is off, the no-answer action runs immediately. A shorter number-workflow timer caps this setting.</p></div>
       </section>
       <div class="handling-connector"><span>↓</span> No answer or device unavailable</div>
       <section class="handling-card"><header><span class="handling-step">02</span><div><h4>Choose what happens next</h4><p>A clear ending, never a dead end.</p></div></header>
         <div class="handling-body"><label class="field">No-answer action<select id="desk-no-answer">${choices.map(([value,label]) => `<option value="${value}" ${action === value ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
-          <div data-desk-action="voicemail"><div class="routing-inline-note">✉ Messages go to <b>${esc(extensionLabel(key))}</b>'s private mailbox.</div><label class="field">Mailbox PIN<input id="desk-mailbox-pin" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{4,8}" maxlength="8" value="${esc(vm?.pin || '')}" placeholder="Keep existing PIN"></label><p class="routing-field-note">Dial <b>*97</b> from this desk to record your greeting and access the mailbox.</p></div>
-          <div data-desk-action="extension"><label class="field">Forward to extension<select id="desk-next-extension"><option value="">Choose an extension</option>${flowExtensionOptions(nextDesk?.extension || '')}</select></label><p class="routing-field-note">One forwarding round, so desks cannot create a loop.</p></div>
-          <div data-desk-action="forward"><label class="field">Forward to number<input id="desk-forward-number" type="tel" value="${esc(forward?.phone || '')}" placeholder="+13025550123" pattern="\\+[1-9][0-9]{7,14}"></label><p class="routing-field-note">Use international E.164 format. Carrier charges may apply.</p></div>
+          <div data-desk-action="voicemail"><div class="routing-inline-note">✉ Messages go to <b>${esc(extensionLabel(key))}</b>'s private mailbox.</div><label class="field">Mailbox PIN<input id="desk-mailbox-pin" type="password" inputmode="numeric" autocomplete="new-password" pattern="[0-9]{4,10}" maxlength="10" value="${esc(vm?.pin || '')}" placeholder="Keep existing PIN"></label><p class="routing-field-note">On your IP phone, set the voicemail access number/code to <b>*97</b> (not the PIN). Dial *97 from this extension, then enter this PIN when prompted. Upload a personal greeting in <b>Voicemail → Personal voicemail greeting</b>, or dial <b>*97</b> from this desk to record it. Without a personal greeting, callers hear the automated greeting.</p></div>
+          <div data-desk-action="extension"><label class="field">Forward to extension<select id="desk-next-extension"><option value="">Choose an extension</option>${flowExtensionOptions(nextDesk?.extension || '')}</select></label><label class="field">Forward ring for (seconds)<input id="desk-next-timeout" type="number" min="5" max="120" value="${Number(nextDesk?.timeout || 25)}" required></label><p class="routing-field-note">One forwarding round. The destination desk's shorter timer still applies.</p></div>
+          <div data-desk-action="forward"><label class="field">Forward to number<input id="desk-forward-number" type="tel" value="${esc(forward?.phone || '')}" placeholder="+13025550123" pattern="\\+[1-9][0-9]{7,14}"></label><label class="field">Forward ring for (seconds)<input id="desk-forward-timeout" type="number" min="5" max="120" value="${Number(forward?.timeout || 25)}" required></label><p class="routing-field-note">Use international E.164 format. Carrier charges may apply.</p></div>
         </div>
       </section>
       <div class="routing-policy-note">Number-level fallback takes precedence when configured. This desk's policy follows it across assigned incoming numbers.</div>
@@ -2237,16 +2352,20 @@ function syncDeskHandling() {
   const nodes = [{type:'extension', extension:key, timeout, ring_enabled:$('desk-ring-enabled').checked, no_answer:action, configured:true, label:`Ring device ${$('desk-ring-enabled').checked ? 'on' : 'off'} · ${timeout}s`}];
   if (action === 'voicemail') {
     const pin = $('desk-mailbox-pin').value.trim();
-    if (pin && !/^[0-9]{4,8}$/.test(pin)) { notify('The mailbox PIN must be 4 to 8 digits', true); return false; }
+    if (pin && !/^[0-9]{4,10}$/.test(pin)) { notify('The mailbox PIN must be 4 to 10 digits', true); return false; }
     nodes.push({type:'voicemail', mailbox:key, enabled:true, pin, configured:true, label:'Send to voicemail'});
   } else if (action === 'extension') {
     const destination = $('desk-next-extension').value;
     if (!destination || destination === key) { notify('Choose another extension for unanswered calls', true); return false; }
-    nodes.push({type:'extension', extension:destination, timeout:25, configured:true, label:'Forward unanswered call'});
+    const nextTimeout = Number($('desk-next-timeout').value);
+    if (!Number.isInteger(nextTimeout) || nextTimeout < 5 || nextTimeout > 120) { notify('Forward ring time must be between 5 and 120 seconds', true); return false; }
+    nodes.push({type:'extension', extension:destination, timeout:nextTimeout, configured:true, label:'Forward unanswered call'});
   } else if (action === 'forward') {
     const phone = $('desk-forward-number').value.trim();
     if (!/^\+[1-9]\d{7,14}$/.test(phone)) { notify('Use an international number, for example +13025550123', true); return false; }
-    nodes.push({type:'forward', phone, timeout:25, configured:true, label:'Forward unanswered call'});
+    const forwardTimeout = Number($('desk-forward-timeout').value);
+    if (!Number.isInteger(forwardTimeout) || forwardTimeout < 5 || forwardTimeout > 120) { notify('Forward ring time must be between 5 and 120 seconds', true); return false; }
+    nodes.push({type:'forward', phone, timeout:forwardTimeout, configured:true, label:'Forward unanswered call'});
   }
   flowNodes = nodes;
   deskRingSources = [...document.querySelectorAll('[name="desk-ring-source"]:checked')].map(input => input.value);
@@ -2363,14 +2482,9 @@ function flowStepDefaults(node) {
   // The target is the workflow being edited, whichever picker opened it: the
   // administrator's list or the customer's main-line-then-desk pair.
   const { type, target } = flowTargetParts(currentFlowKey() || $('route-target')?.value);
-  const owner = flowOwnerId();
-  const mine = (state.extensions || []).filter(x => x.active && (!state.is_admin || !owner || x.owner_user_id === owner));
-  // The line's journey starts by ringing every device on that very line: add a
-  // desk and its phone joins the ring. Other lines' desks never do.
   if (type === 'number') {
-    const line = String(target || '');
-    const onLine = mine.filter(x => !line || String(x.number) === line);
-    return { ...node, extensions: (onLine.length ? onLine : mine).map(x => x.extension) };
+    // A new ring step must be configured explicitly, never silently all desks.
+    return { ...node, extensions: [] };
   }
   if (type === 'extension') return { ...node, extensions: [target] };
   const group = (state.groups || []).find(x => String(x.id) === String(target));
@@ -2411,18 +2525,18 @@ function openFlowConfig(index) {
     fields = `<label class="field">Ring a saved group<select name="group_id">${flowGroupOptions(node.group_id)}</select>
         <small>Choosing a group fills in its members below; you can still adjust them for this step.</small></label>
       <div class="field"><span>Ring these extensions</span>${flowDestinationCards(node.extensions || [])}<small>Choose one or more desks from this customer's numbers.</small></div>
-      <label class="field">Ring timeout (seconds)<input type="number" name="timeout" min="5" max="120" value="${node.timeout || 25}" required></label>`;
+      <label class="field">Ring timeout (seconds)<input type="number" name="timeout" min="5" max="120" value="${node.timeout || 25}" required><small>${node.type === 'sequential' ? 'Per extension, in the selected order.' : 'All selected extensions ring together.'} A shorter extension call-handling timer takes priority.</small></label>`;
   } else if (node.type === 'extension') {
     const desk = flowTargetParts(currentFlowKey()).type === 'extension';
     fields = `<label class="field">Destination extension<select name="extension" required><option value="">Choose extension</option>${flowExtensionOptions(node.extension || '')}</select>
         <small>${desk ? 'The first step rings this desk itself; a later step is where an unanswered call is handed.' : 'The extension this step rings.'}</small></label>
       <label class="field">Ring timeout (seconds)<input type="number" name="timeout" min="5" max="120" value="${node.timeout || 25}" required>
-        <small>How long this extension rings before the flow moves on.</small></label>`;
+        <small>Maximum ring time before moving on. A shorter destination desk timer takes priority; busy or unavailable devices can finish early.</small></label>`;
   } else if (node.type === 'voicemail') {
     fields = `<label class="field switch-line"><input type="checkbox" name="enabled" ${node.enabled !== false ? 'checked' : ''}> Take messages (voicemail on)</label>
       <label class="field">Voicemail mailbox<select name="mailbox" required><option value="">Choose mailbox</option>${flowExtensionOptions(node.mailbox || '')}</select></label>
-      <label class="field">Mailbox PIN (4–8 digits)<input name="pin" inputmode="numeric" pattern="[0-9]{4,8}" maxlength="8" value="${esc(node.pin || '')}" placeholder="Leave empty to keep the stored PIN"></label>
-      <p class="field-hint">Greeting: dial <b>*97</b> from the mailbox's own phone to record or change it. Messages and greetings live in the mailbox until deleted.</p>`;
+      <label class="field">Mailbox PIN (4–10 digits)<input name="pin" inputmode="numeric" pattern="[0-9]{4,10}" maxlength="8" value="${esc(node.pin || '')}" placeholder="Leave empty to keep the stored PIN"></label>
+      <p class="field-hint">Phone voicemail number/code: <b>*97</b>, not the PIN. Enter the PIN only after connecting. Dial <b>*97</b> from the mailbox's own phone to record or change it. Messages and greetings live in the mailbox until deleted.</p>`;
   } else if (node.type === 'forward') {
     fields = `<label class="field">Forward to E.164 number<input name="phone" type="tel" pattern="\\+[1-9][0-9]{7,14}" placeholder="+13025550123" value="${esc(node.phone || '')}" required></label>
       <label class="field">Ring timeout (seconds)<input type="number" name="timeout" min="5" max="120" value="${node.timeout || 25}" required></label>`;
@@ -2435,11 +2549,11 @@ function openFlowConfig(index) {
         <small>Mapped keys answer immediately; with no mappings the classic menu accepts full extension numbers.</small></label>
       <div class="map-rows" id="ivr-map-rows">${mapRows}</div>
       <button type="button" class="btn ghost sm" data-add-map>＋ Add key mapping</button>
-      <label class="field">Spoken prompt<textarea name="prompt" rows="3" maxlength="400" required>${esc(node.prompt || '')}</textarea>
-        <small>Read out before the caller is asked to type an extension — 400 characters at most.</small></label>
+      <label class="field">Prompt script (recording reference)<textarea name="prompt" rows="3" maxlength="400" required>${esc(node.prompt || '')}</textarea>
+        <small>Reference text only — editing this does not synthesize audio. Install the matching recording for the chosen voice; otherwise callers hear the stock extension prompt.</small></label>
       <div class="field-row">
         <label class="field">Voice<select name="voice">${ivrVoiceOptions(node.voice)}</select></label>
-        <label class="field">Input timeout (seconds)<input type="number" name="input_timeout" min="2" max="30" value="${node.input_timeout || 6}" required></label>
+        <label class="field">Input timeout (seconds)<input type="number" name="input_timeout" min="2" max="30" value="${node.input_timeout || 6}" required><small>Wait after the greeting and between digits. Each attempt has its own timeout.</small></label>
         <label class="field">Attempts<input type="number" name="attempts" min="1" max="5" value="${node.attempts || 2}" required></label>
       </div>
       <label class="field">Fallback extension<select name="fallback"><option value="">Continue with the steps below</option>${flowExtensionOptions(node.fallback || '')}</select>
@@ -2468,7 +2582,7 @@ function saveFlowConfig(event) {
     const group = (state.groups || []).find(x => String(x.id) === groupId);
     node.extensions = form.getAll('extensions');
     node.enabled = true;
-    if (group && !node.extensions.length) node.extensions = [...group.members];
+    delete node.auto_expand; // explicit selection must never be auto-expanded
     node.timeout = Number(form.get('timeout'));
     if (group) node.group_id = groupId; else delete node.group_id;
     if (!node.extensions.length) return notify('Select at least one extension', true);
@@ -2486,7 +2600,7 @@ function saveFlowConfig(event) {
     node.mailbox = form.get('mailbox');
     node.enabled = form.get('enabled') === 'on';
     node.pin = String(form.get('pin') || '').trim();
-    if (node.pin && !/^[0-9]{4,8}$/.test(node.pin)) return notify('The mailbox PIN must be 4 to 8 digits', true);
+    if (node.pin && !/^[0-9]{4,10}$/.test(node.pin)) return notify('The mailbox PIN must be 4 to 10 digits', true);
     node.label = node.enabled ? (node.label || `Mailbox ${node.mailbox}`) : 'Voicemail off';
   } else if (node.type === 'forward') {
     node.phone = form.get('phone');
@@ -3364,7 +3478,7 @@ async function showCredentials(id) {
 const WS_TABS = [
   ['overview', '▦', 'Overview'],
   ['numbers', '☎', 'Numbers'],
-  ['devices', '◈', 'Devices & SIP'],
+  ['extensions', '⌁', 'Extensions'],
   ['routing', '⌘', 'Routing'],
   ['calls', '◷', 'Calls'],
   ['recordings', '◉', 'Recordings'],
@@ -3376,7 +3490,7 @@ const WS_TABS = [
 
 const wsOwned = key => (state[key] || []).filter(row => row.owner_user_id === workspace?.customer?.id);
 const wsCalls = () => workspace?.calls || [];
-const wsRecordings = () => wsCalls().filter(c => c.recording_name && c.recording_status !== 'deleted');
+const wsRecordings = () => wsCalls().filter(c => (c.recording_name || c.recording_status === 'failed') && c.recording_status !== 'deleted');
 
 async function openCustomer(customerId, tab = 'overview', silent = false) {
   if (!state.is_admin) return;
@@ -3576,12 +3690,13 @@ function wsEmpty(title, text, glyph) { return `<div class="ws-empty">${empty(tit
 
 function renderWsTab(tab, { keepScroll = false } = {}) {
   if (!workspace) return;
+  if (tab === 'devices') tab = 'extensions'; // legacy workspace links
   wsTab = tab;
   document.querySelectorAll('[data-ws-tab]').forEach(b => b.classList.toggle('active', b.dataset.wsTab === tab));
   const body = $('ws-body');
-  const scoped = ['devices', 'routing', 'calls', 'recordings'].includes(tab);
+  const scoped = ['extensions', 'routing', 'calls', 'recordings'].includes(tab);
   const html = ({
-    overview: wsOverview(), numbers: wsNumbers(), devices: wsDevices(), routing: wsRouting(),
+    overview: wsOverview(), numbers: wsNumbers(), extensions: wsDevices(), routing: wsRouting(),
     calls: wsCallsTab(), recordings: wsRecordingsTab(), requests: wsRequestsTab(),
     billing: wsBilling(), integrations: wsIntegrations(), activity: wsActivityTab(),
   }[tab] || wsOverview());
@@ -3644,7 +3759,7 @@ function wsOverview() {
         <button class="btn ghost sm" data-ws-tab="numbers">Manage</button></div></article>
       <article class="ws-card"><div class="ws-card-head"><span class="ws-glyph">◈</span><div><small>Devices</small><h4>${workspace.sip_accounts.length} SIP account${workspace.sip_accounts.length === 1 ? '' : 's'}</h4>
         <p>${workspace.sip_accounts.filter(s => s.registration_status === 'online').length} registered now</p></div>
-        <button class="btn ghost sm" data-ws-tab="devices">Manage</button></div></article>
+        <button class="btn ghost sm" data-ws-tab="extensions">Manage</button></div></article>
       <article class="ws-card"><div class="ws-card-head"><span class="ws-glyph">◷</span><div><small>Call activity</small><h4>${workspace.call_total} call${workspace.call_total === 1 ? '' : 's'}</h4>
         <p>${answered} answered in the most recent ${wsCalls().length}</p></div>
         <button class="btn ghost sm" data-ws-tab="calls">View calls</button></div></article>
@@ -3798,7 +3913,7 @@ function wsDevices() {
       <button class="btn ghost" data-new-for-customer="extension:${c.id}">＋ Add extension</button></div>
     <div class="ws-cards">${extensions || wsEmpty('No extensions', 'Add an extension to give this customer an internal destination.', '⌁')}</div>
 
-    <div class="ws-section-head" style="margin-top:26px"><div><h3>Devices &amp; SIP accounts</h3><p>Credentials for the phones and softphones this customer connects. The customer can view these too.</p></div>
+    <div class="ws-section-head" style="margin-top:26px"><div><h3>Additional SIP accounts</h3><p>Credentials for the phones and softphones this customer connects. The customer can view these too.</p></div>
       <button class="btn primary" data-new-for-customer="sipaccount:${c.id}">＋ Assign SIP service</button></div>
     <div class="ws-cards">${devices || wsEmpty('No SIP service assigned', 'Assign device credentials after provisioning a number.', '◈')}</div>
   </section>`;
@@ -3883,10 +3998,11 @@ function wsRecordingsTab() {
             <p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
           ${statusPill(x.recording_status)}
         </div>
-        ${x.recording_status === 'finalized' ? `<div style="margin-top:13px;display:flex;align-items:center;gap:11px;flex-wrap:wrap">
+        ${['finalized','available'].includes(x.recording_status) ? `<div style="margin-top:13px;display:flex;align-items:center;gap:11px;flex-wrap:wrap">
           ${waveform()}<audio controls preload="none" src="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file"></audio>
-          <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file">Download</a></div>`
+          <a class="btn ghost sm" download href="/admin/api/recordings/${encodeURIComponent(x.call_id)}/file?download=1">Download</a></div>`
         : '<p style="margin-top:11px;color:var(--text-3);font-size:11.5px">Audio becomes available after finalisation.</p>'}
+        ${x.ended_at && !['recording','finalizing','deleted'].includes(x.recording_status) ? `<div class="ws-card-actions"><button class="btn danger sm" data-delete-recording="${esc(x.call_id)}">Delete</button></div>` : ''}
       </article>`).join('') || wsEmpty('No recordings', 'Recording is off by default; enable it globally and per extension.', '◉')}</div>
   </section>`;
 }
@@ -4210,6 +4326,23 @@ document.addEventListener('click', async event => {
     return;
   }
   if (d.readVoicemail) return voicemailAction('read', d.readVoicemail);
+  if (d.deleteRecording) {
+    if (!confirm('Permanently delete this recording or failed recording entry? Saved audio will be removed. Call history will be kept.')) return;
+    const button = event.target.closest('[data-delete-recording]');
+    if (button) button.disabled = true;
+    try {
+      await api(`/admin/api/recordings/${encodeURIComponent(d.deleteRecording)}`, {method:'DELETE'});
+      if (workspace) {
+        const call = (workspace.calls || []).find(row => row.call_id === d.deleteRecording);
+        if (call) call.recording_status = 'deleted';
+        if (wsTab === 'recordings') renderWsTab(wsTab, {keepScroll:true});
+      }
+      await loadRecordings();
+      notify('Recording deleted; call history kept');
+    } catch (error) { notify(error.message, true); }
+    finally { if (button) button.disabled = false; }
+    return;
+  }
   if (d.deleteVoicemail) return voicemailAction('delete', d.deleteVoicemail);
   if (d.testWebhook) {
     try {
@@ -4253,7 +4386,8 @@ wire('scrim', 'click', () => {
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
-  if ($('modal').classList.contains('open')) closeModal();
+  if ($('greeting-modal').classList.contains('open')) closeGreetingModal();
+  else if ($('modal').classList.contains('open')) closeModal();
   else if ($('flow-config-modal').classList.contains('open')) closeOverlay('flow-config-modal');
   else if ($('workspace').classList.contains('open')) closeWorkspace();
   else $('sidebar').classList.remove('open');
@@ -4604,7 +4738,7 @@ window.addEventListener('resize', () => { if (workspace) moveTabInk(); }, { pass
 document.fonts?.ready.then(() => { if (workspace) moveTabInk(); });
 
 loadState().then(() => {
-  const requested = location.hash.slice(1);
+  const requested = location.hash.slice(1) === 'sipaccounts' ? 'extensions' : location.hash.slice(1);
   showPage(pageMeta[requested] ? requested : (state.is_admin ? 'users' : 'dashboard'));
 });
 
@@ -4618,3 +4752,72 @@ setInterval(() => { if (!document.hidden) refreshDeviceStatus(); }, 8000);
 // recording work in progress. Small and in-place, so it never competes with the
 // console for attention or repaints.
 setInterval(() => { if (!document.hidden) loadSystem(); }, 5000);
+
+wire('greeting-extension', 'change', () => { $('greeting-upload').value = ''; loadGreeting(); });
+wire('greeting-save', 'click', () => changeGreeting(false));
+wire('greeting-reset', 'click', () => changeGreeting(true));
+
+
+function closeGreetingModal() {
+  if (greetingBusy) return;
+  $('greeting-preview').pause();
+  closeOverlay('greeting-modal');
+  $('open-greeting-modal').focus();
+}
+wire('open-greeting-modal', 'click', () => {
+  renderGreetingNumbers(chosenCustomerNumber());
+  const select = $('greeting-extension');
+  const mailbox = val('voicemail-extension');
+  if ([...select.options].some(option => option.value === mailbox)) select.value = mailbox;
+  if (!select.value && select.options.length === 2) select.selectedIndex = 1;
+  $('greeting-upload').value = '';
+  openOverlay('greeting-modal');
+  loadGreeting();
+  $('greeting-number').focus();
+});
+wire('greeting-number', 'change', () => { $('greeting-extension').value = ''; $('greeting-upload').value = ''; renderGreetingExtensions(); loadGreeting(); });
+wire('greeting-modal-close', 'click', closeGreetingModal);
+wire('greeting-modal-done', 'click', closeGreetingModal);
+wire('greeting-modal', 'click', event => { if (event.target === $('greeting-modal')) closeGreetingModal(); });
+wire('greeting-modal', 'keydown', event => {
+  if (event.key !== 'Tab') return;
+  const items = [...$('greeting-modal').querySelectorAll('button, select, input, audio[controls], [tabindex="0"]')]
+    .filter(node => !node.disabled && !node.hidden && node.getClientRects().length);
+  const first = items[0], last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
+
+
+// Paginate rendered account lists without replacing their interactive nodes.
+// Server-backed Calls/Recordings use the same controls above and API offsets.
+function installListPagination(id) {
+  const host = $(id);
+  if (!host) return;
+  const pager = document.createElement('div');
+  pager.id = `${id}-pager`; pager.className = 'pager';
+  pager.setAttribute('aria-label', `${id.replaceAll('-', ' ')} pagination`);
+  host.after(pager);
+  let offset = 0, signature = '';
+  function refresh() {
+    const tableRows = [...host.querySelectorAll('tbody > tr')];
+    const groupedRows = [...host.querySelectorAll('.acc-body > .row')];
+    const rows = tableRows.length ? tableRows : groupedRows.length ? groupedRows
+      : [...host.children].filter(node => !node.matches('.empty, .error-state, .loading-state'));
+    const nextSignature = rows.map(row => row.textContent).join('\n');
+    if (signature !== nextSignature) { offset = 0; signature = nextSignature; }
+    const size = listPageSize(pager.id);
+    offset = Math.min(offset, Math.max(0, Math.ceil(rows.length / size) - 1) * size);
+    rows.forEach((row, index) => { row.hidden = index < offset || index >= offset + size; });
+    host.querySelectorAll('.acc-item').forEach(group => {
+      group.hidden = ![...group.querySelectorAll('.acc-body > .row')].some(row => !row.hidden);
+    });
+    renderPager(pager.id, rows.length, offset, value => { offset = value; refresh(); });
+  }
+  new MutationObserver(refresh).observe(host, {childList: true, subtree: true});
+  refresh();
+}
+['number-list', 'extension-list', 'sip-account-list', 'group-list', 'routing-workflow-options',
+ 'voicemail-list', 'subscription-list', 'invoice-list', 'notification-list', 'user-list',
+ 'platform-admin-list', 'api-key-list', 'webhook-list', 'webhook-delivery-list',
+ 'email-delivery-list', 'request-list', 'activity-list', 'provider-list'].forEach(installListPagination);

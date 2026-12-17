@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as _datetime
 import re
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -148,6 +149,7 @@ notifications = Table("notifications", metadata,
     Column("kind", String(40), nullable=False), Column("title", String(160), nullable=False), Column("message", String(1000), nullable=False),
     Column("read_at", DateTime), Column("created_at", DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP")))
 calls = Table("calls", metadata,
+    Column("owner_user_id", BigInteger),
     Column("call_id", String(128), primary_key=True), Column("contact_id", String(255)), Column("member_id", String(255)),
     Column("extension", String(64), nullable=False), Column("phone", String(16), nullable=False), Column("caller_id_number", String(16)),
     Column("provider", String(80)), Column("direction", String(20), nullable=False), Column("status", String(40), nullable=False),
@@ -159,11 +161,12 @@ calls = Table("calls", metadata,
     Column("employee_channel_id", String(255)), Column("employee_channel_ids", Text, nullable=False),
     Column("customer_channel_id", String(255)), Column("bridge_id", String(255)),
     Column("recording_name", String(255)), Column("recording_format", String(20)), Column("recording_status", String(40)),
-    Column("recording_path", Text), Column("disposition", String(80)), Column("notes", Text))
+    Column("recording_error", Text), Column("recording_path", Text), Column("disposition", String(80)), Column("notes", Text), Column("routing_plan", Text))
 Index("idx_calls_employee_channel", calls.c.employee_channel_id)
 Index("idx_calls_customer_channel", calls.c.customer_channel_id)
 Index("idx_calls_recording_name", calls.c.recording_name)
 Index("idx_calls_started_at", calls.c.started_at)
+Index("idx_calls_owner_started_at", calls.c.owner_user_id, calls.c.started_at)
 
 
 def mysql_column_sql(column) -> str:
@@ -432,6 +435,11 @@ class Database:
         }
         for statement in reconcile_statements(existing) + timestamp_column_fixes(existing):
             conn.execute(text(statement))
+        # create_all skips indexes on existing tables. Add newly declared indexes
+        # only after column reconciliation, under the same schema advisory lock.
+        for table in metadata.sorted_tables:
+            for index in table.indexes:
+                index.create(conn, checkfirst=True)
         conn.commit()
 
     def connect(self):
@@ -441,7 +449,18 @@ class Database:
         try:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA busy_timeout=10000")
-            conn.execute("PRAGMA journal_mode=WAL")
+            # Concurrent first connections can race while changing journal mode.
+            # SQLite does not consistently apply busy_timeout to this PRAGMA.
+            for attempt in range(20):
+                try:
+                    mode = conn.execute("PRAGMA journal_mode").fetchone()[0]
+                    if str(mode).lower() != "wal":
+                        conn.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc).lower() or attempt == 19:
+                        raise
+                    time.sleep(0.01)
             conn.execute("PRAGMA foreign_keys=ON")
             return conn
         except Exception:

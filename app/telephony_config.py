@@ -506,6 +506,7 @@ class TelephonyConfigSync:
         # ambiguous because nothing is named `101` unless it is a platform row -
         # and a platform row answers only in the operator's own context.
         all_extensions = self.store.list_extensions()
+        voicemail_keys = self.voicemail_keys([row for row in all_extensions if row["active"]])
         for ext in all_extensions:
             if not ext["active"]:
                 continue
@@ -564,8 +565,10 @@ class TelephonyConfigSync:
                 "direct_media=no", "rtp_symmetric=yes", "force_rport=yes", "rewrite_contact=yes",
                 "identify_by=username,auth_username",
                 f"set_var=OUTBOUND_CID={outbound_cid}", f"set_var=OUTBOUND_TRUNK={outbound_trunk}",
-                f"allow_subscribe={'yes' if ext.get('voicemail_enabled') else 'no'}",
-                *([f"mailboxes={mailbox}@engineerip"] if ext.get("voicemail_enabled") else []),
+                f"set_var=ENGINEERIP_EXTENSION={extension}",
+                f"set_var=ENGINEERIP_MAILBOX={mailbox if extension in voicemail_keys else ''}",
+                f"allow_subscribe={'yes' if extension in voicemail_keys else 'no'}",
+                *([f"mailboxes={mailbox}@engineerip", "voicemail_extension=*97"] if extension in voicemail_keys else []),
             ]
             browser_endpoint = []
             if ext.get("webrtc_enabled") and username:
@@ -679,6 +682,7 @@ class TelephonyConfigSync:
                 "direct_media=no", "rtp_symmetric=yes", "force_rport=yes", "rewrite_contact=yes",
                 "identify_by=username,auth_username",
                 f"set_var=OUTBOUND_CID={outbound_cid}", f"set_var=OUTBOUND_TRUNK={outbound_trunk}",
+                f"set_var=ENGINEERIP_EXTENSION={extension}",
             ]
             lines.extend([
                 f"; Customer device {username}",
@@ -750,10 +754,10 @@ class TelephonyConfigSync:
             # number they belong to (`101-13025550001`), never the digits alone
             # and never `101@engineerip`. The pin is the one stored for the row.
             mailbox = extension_mailbox(key)
-            self.store.alias_voicemail_pin(mailbox, extension_digits(key))
+            self.store.alias_voicemail_pin(mailbox, key)
             pin = self._clean(
-                self.store.get_voicemail_pin(mailbox)
-                or self.store.get_voicemail_pin(key)
+                self.store.get_voicemail_pin(key)
+                or self.store.get_voicemail_pin(mailbox)
                 or (getattr(self, "_flow_voicemail_pins", {}) or {}).get(str(extension["key"]))
                 or extension_digits(key)
             )
@@ -874,7 +878,7 @@ class TelephonyConfigSync:
             """
             mailbox = extension_mailbox(key)
             tail = (
-                [f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({mailbox}@engineerip,u))']
+                [f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({mailbox}@engineerip,us))']
                 if key in voicemail_exts else
                 [' same => n,ExecIf($["${DIALSTATUS}" = "CHANUNAVAIL"]?Playback(ss-noservice))']
             )
@@ -884,7 +888,16 @@ class TelephonyConfigSync:
             # garbage timeout. PJSIP_DIAL_CONTACTS() expands each endpoint to
             # its reachable contact URIs (joined with `&`), or an empty string
             # for an unregistered device. The timeout follows after the comma.
-            return [f" same => n,Dial({ring_dial_argument(key)},30)", *tail, " same => n,Hangup()"]
+            return [
+                # Authenticated extension identities are server-set endpoint
+                # variables, never the caller-supplied SIP caller ID.
+                ' same => n,GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacy)',
+                " same => n,Ringing()",
+                f" same => n,Stasis(engineerip,internal,{key},${{ENGINEERIP_EXTENSION}})",
+                " same => n,Hangup()",
+                " same => n(legacy),NoOp(Unbound legacy device direct dial)",
+                f" same => n,Dial({ring_dial_argument(key)},30)", *tail, " same => n,Hangup()",
+            ]
 
         def extension_route(dialed: str, key: str) -> list[str]:
             """One dialable three-digit number in this context, ringing one device."""
@@ -953,7 +966,10 @@ class TelephonyConfigSync:
 
         voicemail_login = [
             "exten => *97,1,NoOp(EngineerIP voicemail login)",
-            " same => n,VoiceMailMain(@engineerip)",
+            ' same => n,GotoIf($["${ENGINEERIP_MAILBOX}"=""]?unavailable)',
+            " same => n,VoiceMailMain(${ENGINEERIP_MAILBOX}@engineerip)",
+            " same => n,Hangup()",
+            " same => n(unavailable),Playback(vm-nobox)",
             " same => n,Hangup()",
         ]
         # A three-digit number that is not on this line is nobody's extension
@@ -979,7 +995,11 @@ class TelephonyConfigSync:
             outbound.extend([
                 f"exten => {pattern},1,NoOp(Outbound ${{EXTEN}} from endpoint ${{CHANNEL(endpoint)}})",
                 ' same => n,GotoIf($["${OUTBOUND_TRUNK}"=""]?blocked)',
-                " same => n,Set(CALLERID(num)=${OUTBOUND_CID})",
+                ' same => n,GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacyout)',
+                " same => n,Ringing()",
+                " same => n,Stasis(engineerip,phone_outbound,${EXTEN},${ENGINEERIP_EXTENSION})",
+                " same => n,Hangup()",
+                " same => n(legacyout),Set(CALLERID(num)=${OUTBOUND_CID})",
                 " same => n,Dial(PJSIP/${EXTEN}@${OUTBOUND_TRUNK},60)",
                 " same => n,Hangup()",
                 " same => n(blocked),NoOp(No outbound number assigned to endpoint ${CHANNEL(endpoint)})",
@@ -1039,7 +1059,7 @@ class TelephonyConfigSync:
         for key in sorted(voicemail_exts):
             mailbox = extension_mailbox(key)
             lines.extend([
-                f"exten => {mailbox},1,VoiceMail({mailbox}@engineerip,u)",
+                f"exten => {mailbox},1,VoiceMail({mailbox}@engineerip,us)",
                 " same => n,Hangup()",
             ])
         lines.extend(["", "[from-provider]"])
@@ -1064,7 +1084,7 @@ class TelephonyConfigSync:
                 lines.extend([
                     f"exten => {dialed_number},1,NoOp(Inbound DID {dialed_number} rings extension {extension_digits(extension)})",
                     f" same => n,Stasis(engineerip,inbound,{dialed_number},{extension})",
-                    *([f" same => n,VoiceMail({extension_mailbox(extension)}@engineerip,u)"] if extension in voicemail_exts else []),
+                    *([f" same => n,VoiceMail({extension_mailbox(extension)}@engineerip,us)"] if extension in voicemail_exts else []),
                     " same => n,Hangup()",
                 ])
         # A call from the carrier that names no DID of ours: the operator's own
@@ -1081,7 +1101,7 @@ class TelephonyConfigSync:
                 if default_key else
                 [" same => n,Playback(ss-noservice)"]
             ),
-            *([f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({extension_mailbox(default_key)}@engineerip,u))'] if default_key in voicemail_exts else []),
+            *([f' same => n,ExecIf($["${{DIALSTATUS}}" != "ANSWER"]?VoiceMail({extension_mailbox(default_key)}@engineerip,us))'] if default_key in voicemail_exts else []),
             " same => n,Hangup()",
             "",
         ])

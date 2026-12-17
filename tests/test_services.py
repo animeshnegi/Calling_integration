@@ -142,11 +142,14 @@ def test_webhook_is_bearer_authenticated_and_hmac_signed(tmp_path, monkeypatch):
         ok = True
         status_code = 200
 
+        def close(self):
+            pass
+
     def fake_post(url, **kwargs):
         captured.update(kwargs)
         return Response()
 
-    monkeypatch.setattr("app.services.requests.post", fake_post)
+    monkeypatch.setattr("app.services.webhook_transport.post", fake_post)
     ok, status, error = service._send_webhook("https://crm.example/events", "shared-secret", {"event": "call.test"})
     assert ok is True and status == 200 and error is None
     assert captured["headers"]["Authorization"] == "Bearer shared-secret"
@@ -172,7 +175,10 @@ def test_database_webhook_is_queued_and_retried_by_worker(tmp_path, monkeypatch)
         ok = True
         status_code = 200
 
-    monkeypatch.setattr("app.services.requests.post", lambda *args, **kwargs: Response())
+        def close(self):
+            pass
+
+    monkeypatch.setattr("app.services.webhook_transport.post", lambda *args, **kwargs: Response())
     assert service.process_webhook_deliveries() >= 1
     assert all(row["status"] == "delivered" for row in settings.list_webhook_deliveries())
 
@@ -292,7 +298,7 @@ def test_a_pause_on_an_incomplete_extension_asks_again(tmp_path):
     service, asterisk, _, _, _, _, _ = make_menu_service(tmp_path)
     digits(service, "10")
     assert asterisk.inbound_legs == []                                 # still might become 101
-    service.process_ivr_timeouts(now=time.monotonic() + service.IVR_INTERDIGIT + 0.1)
+    service.process_ivr_timeouts(now=next(iter(service._ivr_sessions_map().values()))["deadline"] + 0.1)
     assert asterisk.inbound_legs == []                                 # nobody was dialled
     assert len(asterisk.played) == 2                                   # and the menu asked again
 
@@ -1358,7 +1364,8 @@ def test_reconcile_recovers_recording_and_finalizing_but_leaves_live_and_unavail
         assert store.get(name).recording_format == "wav"
     assert store.get("live").recording_status == "recording"
     assert store.get("unavailable").recording_status == "finalizing"
-    assert set(queried) == {"missed", "stopped", "unavailable"}
+    assert store.get("failed").recording_status == "finalized"
+    assert set(queried) == {"missed", "stopped", "unavailable", "failed"}
     queried.clear()
     service.reconcile_recordings()
     assert queried == ["unavailable"]  # Idempotent, no duplicate finish notifications.
@@ -1412,3 +1419,182 @@ def test_late_ring_leg_events_cannot_transfer_the_voicemail_caller_twice(tmp_pat
     assert len(asterisk.continued) == 1
     assert "chan-inbound-chain" not in asterisk.hung_up
     assert store.get(call.call_id).ended_at
+
+
+def _enable_test_recording(service):
+    service._recording_settings = lambda extension: {
+        "enabled": True, "format": "wav", "beep": False, "max_duration": 0,
+        "announcement": False,
+    }
+
+
+def test_recording_notification_failure_does_not_fail_successful_audio(tmp_path):
+    service, asterisk, store, call = _bridged_setup(tmp_path)
+    _enable_test_recording(service)
+    def notify(event, *args):
+        if event == "call.recording_started":
+            raise RuntimeError("CRM database temporarily unavailable")
+    service.notify_crm = notify
+    service._start_bridge(call)
+    assert store.get(call.call_id).recording_status == "recording"
+    assert store.get(call.call_id).recording_error is None
+    assert not asterisk.hung_up
+
+
+def test_recording_finish_wins_over_uncertain_start_response(tmp_path):
+    from app.asterisk_client import AsteriskError
+    service, asterisk, store, call = _bridged_setup(tmp_path)
+    _enable_test_recording(service)
+    def start(bridge, name, *args):
+        service.handle_ari_event({"type": "RecordingFinished", "recording": {"name": name}})
+        raise AsteriskError("start response lost after completion")
+    asterisk.start_bridge_recording = start
+    service._start_bridge(call)
+    assert store.get(call.call_id).recording_status == "finalized"
+    assert store.get(call.call_id).recording_error is None
+    # Duplicate late failure event cannot hide known-finished audio either.
+    service.handle_ari_event({"type": "RecordingFailed", "recording": {"name": "call-" + call.call_id}})
+    assert store.get(call.call_id).recording_status == "finalized"
+
+
+def test_recording_storage_error_preserves_call_and_returns_safe_message(tmp_path):
+    from app.asterisk_client import AsteriskError
+    service, asterisk, store, call = _bridged_setup(tmp_path)
+    _enable_test_recording(service)
+    def fail(*args):
+        raise AsteriskError("Asterisk API 500", status_code=500, reason="storage")
+    asterisk.start_bridge_recording = fail
+    service._start_bridge(call)
+    current = store.get(call.call_id)
+    assert current.recording_status == "failed"
+    assert "volume ownership" in current.recording_error
+    assert current.status == "bridged" and not current.ended_at
+    assert not asterisk.hung_up
+
+
+def test_reconciliation_never_invents_missing_or_deleted_audio(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+    for status in ("failed", "deleted"):
+        store.create(Call(call_id=status, contact_id=None, member_id=None, extension="101", phone="+13025550100",
+                          recording_name=status, recording_status=status, recording_error="old error", ended_at="2026-11-19T00:00:00+00:00"))
+    queried = []
+    def missing(name):
+        queried.append(name)
+        return None
+    asterisk.get_stored_recording = missing
+    service.reconcile_recordings()
+    assert queried == ["failed"]
+    assert store.get("failed").recording_status == "failed"
+    assert store.get("deleted").recording_status == "deleted"
+
+
+def test_bridge_notification_failure_does_not_skip_recorder(tmp_path):
+    service, asterisk, store, call = _bridged_setup(tmp_path)
+    _enable_test_recording(service)
+    starts = []
+    asterisk.start_bridge_recording = lambda *args: starts.append(args)
+    def notify(event, *args):
+        if event == "call.bridged":
+            raise RuntimeError("notification failure")
+    service.notify_crm = notify
+    service._start_bridge(call)
+    assert len(starts) == 1
+    assert store.get(call.call_id).recording_status == "recording"
+
+
+def test_missed_call_finalization_is_idempotent_but_repeat_calls_are_kept(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+
+    class Settings:
+        notifications = []
+
+        def list_numbers(self):
+            return [{"number": "+13022661626", "owner_user_id": 7}]
+
+        def add_notification(self, *args):
+            self.notifications.append(args)
+
+    settings = Settings()
+    service.settings_store = settings
+    events = []
+    service.notify_crm = lambda event, call, extra=None: events.append((event, call.call_id))
+    for call_id in ("inbound-first", "inbound-repeat"):
+        store.create(Call(call_id=call_id, contact_id=None, member_id=None, extension="101",
+                          phone="+12133861111", caller_id_number="+13022661626",
+                          direction="inbound", status="failed"))
+        service._finalize(call_id, "inbound_not_answered")
+        ended_at = store.get(call_id).ended_at
+        service._finalize(call_id, "channel_destroyed")
+        # Replayed events after a service restart must also be harmless.
+        other = TelephonyService(asterisk, config=service.config, store=store)
+        other.settings_store = settings
+        other.notify_crm = service.notify_crm
+        other._finalize(call_id, "channel_destroyed")
+        assert store.get(call_id).ended_at == ended_at
+    assert len(settings.notifications) == 2
+    assert events == [("call.failed", "inbound-first"), ("call.failed", "inbound-repeat")]
+
+
+def test_simultaneous_stage_rings_each_endpoint_once(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+    call = store.create(Call(call_id="duplicate-members", contact_id=None, member_id=None,
+                             extension="101", phone="+12133861111", direction="inbound",
+                             customer_channel_id="incoming"))
+    service.dial_endpoints = lambda destination, number: ["PJSIP/desk", "PJSIP/desk", "PJSIP/browser"]
+    service._ring_inbound_stage(call, {"ring_stages": [
+        {"destinations": ["101", "101", "alias"], "timeout": 25},
+        {"destinations": ["101"], "timeout": 15},
+    ]})
+    assert asterisk.inbound_endpoints == ["PJSIP/desk", "PJSIP/browser"]
+    # An explicit later ring stage is not removed by simultaneous deduplication.
+    import json
+    assert len(json.loads(store.get(call.call_id).routing_plan)["ring_stages"]) == 1
+
+
+def test_finish_once_is_atomic_across_store_instances(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    _, _, store = make_service(tmp_path)
+    store.create(Call(call_id="finish-race", contact_id=None, member_id=None,
+                      extension="101", phone="+12133861111"))
+    other = CallStore(str(tmp_path / "calls.db"))
+
+    def finish(index):
+        return (store if index % 2 else other).finish_once(
+            "finish-race", status="failed", ended_at="2026-11-19T19:38:00+00:00", duration_seconds=index)
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(finish, range(16)))
+    assert sum(result is not None for result in results) == 1
+    winner = next(result for result in results if result is not None)
+    assert store.get("finish-race").duration_seconds == winner.duration_seconds
+
+
+def test_already_answered_stasis_start_bridges_and_records_once(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+    call = store.create(Call(call_id='stasis-up-recording', contact_id=None, member_id=None,
+                             extension='101', phone='+13025550123', direction='inbound',
+                             status='ringing', employee_channel_id='answered-device',
+                             customer_channel_id='caller'))
+    service._recording_settings = lambda extension=None: {
+        'enabled': True, 'format': 'wav', 'beep': False, 'max_duration': 0,
+        'announcement': False, 'announcement_media': '',
+    }
+    recordings = []
+    asterisk.start_bridge_recording = lambda *args: recordings.append(args) or {}
+    service.handle_ari_event({'type': 'StasisStart', 'channel': {'id': 'answered-device', 'state': 'Up'}})
+    current = store.get(call.call_id)
+    assert current.answered is True
+    assert current.recording_name == f'call-{call.call_id}'
+    assert current.recording_status == 'recording'
+    service.handle_ari_event({'type': 'ChannelStateChange', 'channel': {'id': 'answered-device', 'state': 'Up'}})
+    service.handle_ari_event({'type': 'StasisStart', 'channel': {'id': 'answered-device', 'state': 'Up'}})
+    assert len(recordings) == 1
+
+
+def test_outbound_stasis_start_up_originates_customer_once(tmp_path):
+    service, asterisk, store = make_service(tmp_path)
+    call = service.start_outbound(phone='+13025550123', extension='101')
+    event = {'type': 'StasisStart', 'channel': {'id': call.employee_channel_id, 'state': 'Up'}}
+    service.handle_ari_event(event)
+    assert len(asterisk.customer_legs) == 1

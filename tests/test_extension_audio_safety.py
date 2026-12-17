@@ -84,7 +84,7 @@ def test_101_to_105_is_one_parallel_dial_with_anchored_media_and_no_config_resta
             targets.insert(0, browser_username(row['sip_username']))
         assert dynamic_dial(*targets) in route
         assert route.count("Dial(") == 1
-        assert "Stasis(" not in route  # Native extension calls do not run ARI transfer/config sync.
+        assert f"Stasis(engineerip,internal,{digits},${{ENGINEERIP_EXTENSION}})" in route  # Bound endpoints are tracked without config sync.
         assert "restart" not in route.lower() and "System(" not in route
         endpoints = [digits, row["sip_username"]]
         if webrtc:
@@ -220,7 +220,8 @@ def test_customer_line_calls_use_exact_scoped_identity_and_compatible_media(
         route = context.split(f"exten => {digits},1,", 1)[1].split("\nexten =>", 1)[0]
         assert dynamic_dial(*targets) in route
         assert endpoint_name(other_keys[digits]) not in route
-        assert "Stasis(" not in route and "System(" not in route
+        assert f"Stasis(engineerip,internal,{keys[digits]},${{ENGINEERIP_EXTENSION}})" in route
+        assert "System(" not in route
     # Device-mode switches cannot change the working carrier path or identities.
     assert outbound_blocks(dialplan) == outbound_blocks(original_dialplan)
     provider_sections = [name for name in sync._section_names(original_pjsip) if name.startswith("provider-")]

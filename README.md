@@ -258,7 +258,7 @@ Rotate any credentials that were previously exposed in logs, screenshots, source
 
 ## Validation
 
-The repository has GitHub Actions coverage for the Python test suite. Run locally before deployment:
+The repository has GitHub Actions jobs for the Python suite (including real nginx) and real MySQL 8.4 acceptance tests. See [the testing guide](docs/TESTING.md) for dependency setup, separate fast/MySQL/proxy commands, and the live-telephony release gate. Run locally before deployment:
 
 ```bash
 python -m pytest -q
@@ -276,3 +276,7 @@ For real telephony validation, verify provider registration, each Zoiper/SIP ext
 ## Security boundary
 
 Do not expose Asterisk ARI TCP 8088 or AMI TCP 5038 publicly. SIP/RTP ports are exposed only as required for device/provider connectivity. The browser API remains disabled until a deliberate short-lived credential and trusted WSS/TLS design is deployed.
+
+## Incoming workflow behavior
+
+See [WORKFLOWS.md](docs/WORKFLOWS.md) for number versus extension settings, simultaneous/sequential ringing, timeout precedence, IVR voicemail routing, recording requirements, and staging verification.

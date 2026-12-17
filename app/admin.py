@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from .dialing import normalize_dial_number
+
 import base64
 import csv
 import hashlib
@@ -15,7 +17,6 @@ import time
 import uuid
 from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
-from collections import defaultdict, deque
 from functools import wraps
 from pathlib import Path
 
@@ -24,6 +25,8 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from pymysql.err import IntegrityError as MySQLIntegrityError
 from sqlalchemy import inspect
 
+from .accounts import update_user_as_admin
+from .webhooks import WebhookStoreMixin
 from .database import Database
 from .voicemail import mailbox_name
 
@@ -31,7 +34,6 @@ DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError, MySQLIntegrityError)
 INPUT_DB_ERRORS = (ValueError, TypeError, sqlite3.IntegrityError, MySQLIntegrityError)
 
 
-_LOGIN_BUCKETS: dict[str, deque[float]] = defaultdict(deque)
 _LOGIN_WINDOW = 15 * 60
 _LOGIN_LIMIT = 8
 
@@ -252,7 +254,7 @@ def same_account(left: Any, right: Any) -> bool:
     return normalise(left) == normalise(right)
 
 
-class SettingsStore:
+class SettingsStore(WebhookStoreMixin):
     def __init__(self, path: str, secret_key: str):
         uri = path if "://" in path else f"sqlite:///{path}"
         self.database = Database(uri)
@@ -1057,6 +1059,15 @@ class SettingsStore:
                 ordered.append(key)
         return ordered
 
+    def get_call_owner(self, extension: str) -> int | None:
+        """Resolve legacy call identities conservatively, without guessing digits."""
+        rows = self.list_extensions()
+        if extension_scope(extension):
+            matches = [row for row in rows if row["key"] == extension]
+        else:
+            matches = [row for row in rows if row["digits"] == extension]
+        return matches[0]["owner_user_id"] if len(matches) == 1 else None
+
     def get_extension_owner(self, extension: str) -> int | None:
         """The account that holds this extension key.
 
@@ -1575,10 +1586,10 @@ class SettingsStore:
     def sync_primary_flows(self, owner_user_id: int, extension: str) -> None:
         """A line rings every device on it, so adding one extends the line.
 
-        Only a flow that is still the generated one is rewritten: a single ring
-        step, the default timeout, no group, and members that are a subset of the
-        line's own devices. Anything the customer has designed - extra steps,
-        another timeout, a group - is left exactly as it is.
+        Only a flow explicitly marked as an automatically managed default can
+        grow. A matching shape (one 25-second ring step) is not proof: the user
+        may have deliberately selected only one desk. Explicit console saves
+        revoke automatic expansion, preserving unchecked destinations.
         """
         owner_user_id, extension = int(owner_user_id), str(extension)
         # Only a line the extension belongs to is rewritten: the number in its
@@ -1609,6 +1620,10 @@ class SettingsStore:
         if not nodes or not isinstance(nodes[0], dict):
             return False
         head = nodes[0]
+        # Shape alone cannot distinguish a user's single-desk selection from
+        # our initial default. Only explicitly managed defaults may grow.
+        if head.get("auto_expand") is not True:
+            return False
         if str(head.get("type")) != "ring_group" or head.get("group_id") or not head.get("configured"):
             return False
         if int(head.get("timeout") or 0) != 25:
@@ -2817,7 +2832,7 @@ class SettingsStore:
                 if fallback and fallback not in owned_extensions:
                     raise ValueError("IVR fallback must be an extension owned by this customer")
             elif node_type == "business_hours":
-                if not re.fullmatch(r"[0-2][0-9]:[0-5][0-9]", str(node.get("start", ""))) or not re.fullmatch(r"[0-2][0-9]:[0-5][0-9]", str(node.get("end", ""))):
+                if not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", str(node.get("start", ""))) or not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", str(node.get("end", ""))):
                     raise ValueError("Business hours must include valid opening and closing times")
                 days = node.get("days")
                 if not isinstance(days, list) or not days or any(int(day) not in range(1, 8) for day in days):
@@ -2972,7 +2987,7 @@ class SettingsStore:
         owner = (row or {}).get("owner_user_id")
         flow = None
         if owner is not None:
-            flow = next((item for item in self.list_call_routes(int(owner)) if item["phone_number"] == number), None)
+            flow = next((item for item in self.list_call_routes(int(owner)) if item["phone_number"] == number and item.get("active", True)), None)
         if not flow:
             # The legacy path: no designed flow, so the number rings the
             # extension it points at. The link holds the dialled digits, which
@@ -2993,7 +3008,7 @@ class SettingsStore:
         if owner is not None and extension and not any(str(node.get("type")) in journey_kinds for node in nodes):
             desk_flow = next(
                 (item for item in self.list_routing_flows(int(owner), target_type="extension")
-                 if str(item.get("target")) == str(extension)),
+                 if str(item.get("target")) == str(extension) and item.get("active", True)),
                 None,
             )
             desk_nodes = ((desk_flow or {}).get("route") or {}).get("nodes") or []
@@ -3004,7 +3019,7 @@ class SettingsStore:
         # A flow that carries a menu asks the caller for an extension instead of
         # ringing anybody; whatever the flow says besides that step is where an
         # unanswered or invalid entry goes.
-        ivr_node = next((node for node in nodes if str(node.get("type")) == "ivr"), None)
+        ivr_node = next((node for node in nodes if str(node.get("type")) == "ivr" and node.get("enabled") is not False), None)
         if ivr_node is not None and not self._plan_nodes(nodes, owner, extension, number).get("outside_hours"):
             answer = self._ivr_answer_plan(ivr_node, owner, extension, nodes, number)
             if answer is not None:
@@ -3043,6 +3058,7 @@ class SettingsStore:
         """
         timeouts: dict[str, int] = {}
         fallbacks: list[str] = []
+        fallback_timeouts: dict[str, int] = {}
         disabled: list[str] = []
         forward, forward_timeout = "", 25
         allowed = {
@@ -3052,11 +3068,11 @@ class SettingsStore:
         for key in keys:
             flow = next(
                 (item for item in self.list_routing_flows(int(owner) if owner is not None else None, target_type="extension")
-                 if str(item.get("target")) == str(key)),
+                 if str(item.get("target")) == str(key) and item.get("active", True)),
                 None,
             )
             for node in ((flow or {}).get("route") or {}).get("nodes") or []:
-                if not isinstance(node, dict):
+                if not isinstance(node, dict) or node.get("enabled") is False:
                     continue
                 kind = str(node.get("type"))
                 if kind == "extension" and str(node.get("extension") or "") == str(key):
@@ -3068,10 +3084,11 @@ class SettingsStore:
                     value = str(node.get("extension") or "")
                     if value and value in allowed and value not in fallbacks and value not in keys:
                         fallbacks.append(value)
+                        fallback_timeouts[value] = max(5, min(120, int(node.get("timeout") or 25)))
                 elif kind == "forward" and not forward:
                     forward = str(node.get("phone") or "")
                     forward_timeout = int(node.get("timeout") or 25)
-        return {"timeouts": timeouts, "fallbacks": fallbacks, "disabled": disabled,
+        return {"timeouts": timeouts, "fallbacks": fallbacks, "fallback_timeouts": fallback_timeouts, "disabled": disabled,
                 "forward": forward, "forward_timeout": forward_timeout}
 
     def apply_desk_handling(self, plan: dict, keys: list[str], number: str, owner) -> dict:
@@ -3083,15 +3100,36 @@ class SettingsStore:
         """
         handling = self._desk_handling(keys, number, owner)
         plan["destinations"] = [key for key in plan.get("destinations", []) if key not in handling["disabled"]]
-        plan["timeouts"] = {**(plan.get("timeouts") or {}), **handling["timeouts"]}
+        # Both limits are meaningful: the shorter number/desk limit wins.
+        existing = plan.get("timeouts") or {}
+        ceiling = int(plan.get("timeout") or 30)
+        plan["timeouts"] = {
+            key: min(int(existing.get(key, ceiling)), int(handling["timeouts"].get(key, ceiling)))
+            for key in keys
+        }
+        for stage in plan.get("ring_stages") or []:
+            stage["destinations"] = [key for key in stage["destinations"] if key not in handling["disabled"]]
+            stage["timeouts"] = {
+                key: min(int(stage["timeout"]), int(handling["timeouts"].get(key, stage["timeout"])))
+                for key in stage["destinations"]
+            }
         ending = self._desk_handling(keys[:1], number, owner)
         plan["fallbacks"] = ending["fallbacks"]
+        plan["fallback_timeouts"] = ending["fallback_timeouts"]
         if not plan.get("voicemail") and not plan.get("forward"):
             plan["voicemail"] = self._desk_voicemail(number, keys[0], owner) if keys else ""
             if not plan.get("voicemail"):
                 plan["forward"] = ending["forward"]
                 plan["forward_timeout"] = ending["forward_timeout"]
         return plan
+
+    def selected_desk_plan(self, extension: str, number: str, owner) -> dict:
+        """After IVR selection, only that desk's own no-answer policy applies."""
+        timeout = self._desk_handling([extension], number, owner)["timeouts"].get(extension, 25)
+        return self.apply_desk_handling(
+            {"destinations": [extension], "timeout": timeout, "voicemail": "", "forward": "", "outside_hours": False},
+            [extension], number, owner,
+        )
 
     def _desk_voicemail(self, number: str, extension: str, owner) -> str:
         """The mailbox of the desk the line answers with, when the flow is silent.
@@ -3108,7 +3146,7 @@ class SettingsStore:
             return ""
         owner_id = int(owner) if owner is not None else None
         flow = next(
-            (item for item in self.list_routing_flows(owner_id, target_type="extension") if item["target"] == key),
+            (item for item in self.list_routing_flows(owner_id, target_type="extension") if item["target"] == key and item.get("active", True)),
             None,
         )
         nodes = ((flow or {}).get("route") or {}).get("nodes") or []
@@ -3154,12 +3192,14 @@ class SettingsStore:
             },
             "fallback": fallback if fallback in company_keys else "",
             "fallback_destinations": list(tail.get("destinations") or []),
+            "fallback_stages": tail.get("ring_stages") or [],
             "voicemail": tail.get("voicemail") or "",
             "timeout": int(tail.get("timeout") or 30),
             "forward": tail.get("forward") or "",
             "outside_hours": bool(tail.get("outside_hours")),
             "timeouts": tail.get("timeouts") or {},
             "fallbacks": list(tail.get("fallbacks") or []),
+            "fallback_timeouts": tail.get("fallback_timeouts") or {},
             "forward_timeout": int(tail.get("forward_timeout") or 25),
         }
 
@@ -3171,9 +3211,14 @@ class SettingsStore:
         } if owner is not None else set()
         groups = {str(item["id"]): item for item in self.list_groups(int(owner))} if owner is not None else {}
         now = datetime.now()
+        # Hours gate the whole journey regardless of the tile's position.
+        hours = next((node for node in nodes if node.get("type") == "business_hours" and node.get("enabled") is not False), None)
+        if hours is not None:
+            nodes = [hours, *[node for node in nodes if node is not hours]]
         open_now, seen_hours = False, False
         destinations, timeout, voicemail, forward, forward_timeout = [], 30, "", "", 25
         timeouts: dict[str, int] = {}
+        ring_stages: list[dict] = []
         for node in nodes:
             if not isinstance(node, dict):
                 continue
@@ -3186,7 +3231,11 @@ class SettingsStore:
                 start, end = str(node.get("start") or "09:00"), str(node.get("end") or "17:00")
                 weekday = now.isoweekday()
                 clock = now.strftime("%H:%M")
-                open_now = (not days or weekday in days) and start <= clock <= end
+                if start > end:  # An overnight shift belongs to its opening day.
+                    previous_day = (weekday - 2) % 7 + 1
+                    open_now = ((not days or weekday in days) and clock >= start) or ((not days or previous_day in days) and clock < end)
+                else:
+                    open_now = (not days or weekday in days) and start <= clock < end
                 continue
             if seen_hours and not open_now:
                 # Outside business hours only a terminal step applies; ringing
@@ -3195,15 +3244,19 @@ class SettingsStore:
                     voicemail = self._voicemail_key(number, str(node.get("mailbox") or ""), owner)
                 elif kind == "forward" and not forward:
                     forward = str(node.get("phone") or "")
+                    forward_timeout = max(5, min(120, int(node.get("timeout") or 25)))
                 continue
             if kind in {"ring_group", "simultaneous", "sequential"}:
                 members = [str(value) for value in (node.get("extensions") or [])]
                 group = groups.get(str(node.get("group_id") or ""))
-                if group and not members:
+                if group and "extensions" not in node:
                     members = [str(value) for value in (group.get("members") or [])]
-                destinations.extend(value for value in members if value in allowed)
-                if str(node.get("timeout") or "").isdigit():
-                    timeout = max(5, min(120, int(node["timeout"])))
+                members = list(dict.fromkeys(value for value in members if value in allowed))
+                destinations.extend(members)
+                stage_timeout = max(5, min(120, int(node.get("timeout") or (group or {}).get("timeout") or 25)))
+                timeout = stage_timeout
+                batches = [[key] for key in members] if kind == "sequential" else [members]
+                ring_stages.extend({"destinations": batch, "timeout": stage_timeout} for batch in batches if batch)
             elif kind == "extension":
                 value = str(node.get("extension") or "")
                 if value and value in allowed:
@@ -3212,19 +3265,22 @@ class SettingsStore:
                     # seconds, and the leg is rung for exactly that long.
                     if str(node.get("timeout") or "").isdigit():
                         timeouts[value] = max(5, min(120, int(node["timeout"])))
+                    ring_stages.append({"destinations": [value], "timeout": timeouts.get(value, 25)})
             elif kind == "voicemail" and not voicemail and node.get("enabled") is not False:
                 voicemail = self._voicemail_key(number, str(node.get("mailbox") or ""), owner)
             elif kind == "forward" and not forward:
                 forward = str(node.get("phone") or "")
                 if str(node.get("timeout") or "").isdigit():
                     forward_timeout = max(5, min(120, int(node["timeout"])))
-        # A ring step may repeat an extension; ring each device once, in order.
+        # Destinations are unique for policy lookup; stages retain execution order.
         unique = list(dict.fromkeys(destinations))
         has_ring = any(node.get("type") in {"extension", "simultaneous", "sequential", "ring_group"} for node in nodes)
         if not unique and not voicemail and not forward and extension and not has_ring and not (seen_hours and not open_now):
             unique = [extension] if extension in allowed else []
+            ring_stages = [{"destinations": unique, "timeout": timeout}] if unique else []
         return {
             "destinations": unique, "timeout": timeout, "voicemail": voicemail,
+            "ring_stages": ring_stages,
             "forward": forward, "forward_timeout": forward_timeout,
             "timeouts": {key: timeouts[key] for key in unique if key in timeouts},
             "outside_hours": bool(seen_hours and not open_now),
@@ -3242,7 +3298,7 @@ class SettingsStore:
         label = f"Ring extension {first} for 25s" if len(members) == 1 else f"Ring {len(members)} devices for 25s"
         nodes = [{
             "type": "ring_group", "extensions": members, "timeout": 25,
-            "label": label, "configured": True,
+            "label": label, "configured": True, "auto_expand": True,
         }]
         if voicemail:
             nodes.append({"type": "voicemail", "mailbox": str(voicemail), "label": f"Voicemail {extension_digits(voicemail)}", "configured": True})
@@ -3468,6 +3524,7 @@ class SettingsStore:
                     present = present or node.get("enabled") is not False
                     continue
                 changed = True
+                node.pop("auto_expand", None)
                 members = [member for member in members if member != key]
                 if kind == "extension":
                     node.pop("extension", None)
@@ -3476,6 +3533,18 @@ class SettingsStore:
                 node.update(extensions=members, enabled=bool(members) and node.get("enabled") is not False, configured=True,
                             label="Ring assigned desks" if members else "No direct ring destinations")
             if number in selected and not present:
+                # Adding a ring source joins an existing parallel stage, not a
+                # new ordered step after the original desks have timed out.
+                parallel = next((node for node in nodes if node.get("type") in {"simultaneous", "ring_group"} and node.get("enabled") is not False), None)
+                if parallel is not None:
+                    members = list(parallel.get("extensions") or (groups.get(str(parallel.get("group_id"))) or {}).get("members") or [])
+                    parallel.pop("group_id", None)
+                    parallel.pop("auto_expand", None)
+                    parallel["extensions"] = list(dict.fromkeys([*members, key]))
+                    changed = True
+                    self._validate_route_nodes(route, owner, target_type="number", target=number)
+                    updates.append((number, json.dumps(route, separators=(",", ":"))))
+                    continue
                 ring = {"type": "simultaneous", "extensions": [key], "timeout": 25,
                         "configured": True, "label": "Additional desk"}
                 # Insert before a terminal fallback, without moving hours/IVR.
@@ -3485,6 +3554,27 @@ class SettingsStore:
             if changed:
                 self._validate_route_nodes(route, owner, target_type="number", target=number)
                 updates.append((number, json.dumps(route, separators=(",", ":"))))
+        return updates
+
+    def _route_pin_updates(self, route):
+        """Workflow PIN entry updates the same encrypted secret as extension settings.
+
+        Blank means keep the existing PIN. Never echo/store new PINs in route JSON.
+        Ownership and mailbox resolution must already have been validated.
+        """
+        updates = []
+        for node in route.get("nodes") or []:
+            if node.get("type") != "voicemail":
+                continue
+            pin = str(node.pop("pin", "") or "").strip()
+            if not pin:
+                continue
+            if not re.fullmatch(r"[0-9]{4,10}", pin):
+                raise ValueError("Mailbox PIN must contain 4 to 10 digits")
+            row = self._extension_row(str(node.get("mailbox") or ""))
+            if not row:
+                raise ValueError("Voicemail mailbox not found")
+            updates.append((self.encrypt(pin), row["id"]))
         return updates
 
     def save_routing_flow(self, owner_user_id: int, data: dict, target_type: str | None = None, target: str | None = None):
@@ -3509,9 +3599,12 @@ class SettingsStore:
         self._resolve_flow_nodes(route, owner_user_id)
         self._validate_route_nodes(route, owner_user_id, target_type=target_type, target=target)
         source_updates = self._ring_source_updates(owner_user_id, target, data["ring_sources"]) if target_type == "extension" and "ring_sources" in data else []
+        pin_updates = self._route_pin_updates(route)
         payload = json.dumps(route, separators=(",", ":"))
         default_name = "Extension call flow" if target_type == "extension" else "Group call flow"
         with self._connect() as db:
+            for encrypted_pin, extension_id in pin_updates:
+                db.execute("UPDATE extensions SET voicemail_pin_enc=? WHERE id=?", (encrypted_pin, extension_id))
             for number, route_payload in source_updates:
                 found = db.execute("SELECT id FROM call_routes WHERE owner_user_id=? AND phone_number=?", (owner_user_id, number)).fetchone()
                 if found:
@@ -3548,8 +3641,11 @@ class SettingsStore:
         # stored as that line's keys, so it keeps ringing this line's desks.
         self._resolve_flow_nodes(route, int(owner_user_id), phone_number)
         self._validate_route_nodes(route, int(owner_user_id), target_type="number", target=phone_number)
+        pin_updates = self._route_pin_updates(route)
         payload = json.dumps(route, separators=(",", ":"))
         with self._connect() as db:
+            for encrypted_pin, extension_id in pin_updates:
+                db.execute("UPDATE extensions SET voicemail_pin_enc=? WHERE id=?", (encrypted_pin, extension_id))
             existing = db.execute("SELECT id,owner_user_id FROM call_routes WHERE phone_number=?", (phone_number,)).fetchone()
             if existing and existing["owner_user_id"] != int(owner_user_id):
                 raise ValueError("Call route belongs to another customer")
@@ -3658,100 +3754,6 @@ class SettingsStore:
             )
         return name
 
-    def list_webhooks(self, include_tokens: bool = False, owner_user_id: int | None = None):
-        with self._connect() as db:
-            where = " WHERE owner_user_id=?" if owner_user_id is not None else ""
-            rows = db.execute(
-                f"SELECT id,name,url,token_enc,events,active,created_at,updated_at,owner_user_id FROM webhook_endpoints{where} ORDER BY name",
-                (int(owner_user_id),) if owner_user_id is not None else (),
-            ).fetchall()
-        result = []
-        for row in rows:
-            item = dict(row)
-            encrypted = item.pop("token_enc")
-            item["has_token"] = bool(encrypted)
-            if include_tokens:
-                item["token"] = self.decrypt(encrypted) if encrypted else ""
-            result.append(item)
-        return result
-
-    def save_webhook(self, data, owner_user_id: int | None = None):
-        from urllib.parse import urlparse
-
-        name = self._validate_config_value(data.get("name", ""), "webhook name", 80)
-        url = str(data.get("url", "")).strip()
-        parsed = urlparse(url)
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or len(url) > 1000:
-            raise ValueError("Webhook URL must be a valid HTTP or HTTPS URL without embedded credentials")
-        events = str(data.get("events", "*")).strip() or "*"
-        event_items = [item.strip() for item in events.split(",") if item.strip()]
-        if len(event_items) > 50 or any(not re.fullmatch(r"(?:\*|call\.[a-z_]+)", item) for item in event_items):
-            raise ValueError("Events must be * or comma-separated call event names")
-        events = ",".join(dict.fromkeys(event_items))
-        token = str(data.get("token") or "")
-        if len(token) > 1000 or any(char in token for char in "\r\n"):
-            raise ValueError("Invalid webhook token")
-        webhook_id = data.get("id")
-        with self._connect() as db:
-            existing = None
-            if webhook_id not in {None, ""}:
-                existing = db.execute("SELECT id,token_enc,owner_user_id FROM webhook_endpoints WHERE id=?", (int(webhook_id),)).fetchone()
-                if existing and owner_user_id is not None and existing["owner_user_id"] != int(owner_user_id):
-                    raise ValueError("Webhook not found")
-            if existing is None:
-                existing = db.execute("SELECT id,token_enc,owner_user_id FROM webhook_endpoints WHERE name=? AND (owner_user_id=? OR (owner_user_id IS NULL AND ? IS NULL))", (name, owner_user_id, owner_user_id)).fetchone()
-            encrypted = self.encrypt(token) if token else (existing["token_enc"] if existing else "")
-            conflict = db.execute("SELECT id FROM webhook_endpoints WHERE name=?", (name,)).fetchone()
-            if conflict and (not existing or conflict["id"] != existing["id"]):
-                raise ValueError("A webhook with this name already exists")
-            if existing:
-                db.execute(
-                    "UPDATE webhook_endpoints SET name=?,url=?,token_enc=?,events=?,active=?,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-                    (name, url, encrypted, events, int(bool(data.get("active", True))), existing["id"]),
-                )
-                return existing["id"]
-            cursor = db.execute(
-                "INSERT INTO webhook_endpoints(name,url,token_enc,events,active,owner_user_id) VALUES(?,?,?,?,?,?)",
-                (name, url, encrypted, events, int(bool(data.get("active", True))), owner_user_id),
-            )
-            return cursor.lastrowid
-
-    def enqueue_webhook(self, endpoint_id: int, event: str, payload: dict):
-        import json
-        delivery_id = str(uuid.uuid4())
-        with self._connect() as db:
-            db.execute("INSERT INTO webhook_deliveries(id,endpoint_id,event,payload) VALUES(?,?,?,?)",
-                       (delivery_id, int(endpoint_id), event, json.dumps(payload, separators=(",", ":"), sort_keys=True)))
-        return delivery_id
-
-    def pending_webhook_deliveries(self, limit: int = 100):
-        import json
-        with self._connect() as db:
-            db.execute("DELETE FROM webhook_deliveries WHERE (status='delivered' OR attempts>=5) AND updated_at<datetime('now','-30 days')")
-            rows = db.execute("SELECT id,endpoint_id,event,payload,attempts FROM webhook_deliveries WHERE status IN ('pending','failed') AND attempts<5 AND next_attempt_at<=CURRENT_TIMESTAMP ORDER BY created_at LIMIT ?", (limit,)).fetchall()
-        result = []
-        endpoints = {row["id"]: row for row in self.list_webhooks(include_tokens=True)}
-        for row in rows:
-            endpoint = endpoints.get(row["endpoint_id"])
-            if endpoint and endpoint["active"]:
-                item = dict(row); item["payload"] = json.loads(item["payload"]); item["endpoint"] = endpoint; result.append(item)
-        return result
-
-    def finish_webhook_delivery(self, delivery_id: str, success: bool, error: str | None):
-        with self._connect() as db:
-            db.execute("""UPDATE webhook_deliveries SET status=?,attempts=attempts+1,last_error=?,
-                delivered_at=CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE delivered_at END,
-                next_attempt_at=datetime('now','+' || MIN(300,30*(attempts+1)) || ' seconds'),updated_at=CURRENT_TIMESTAMP WHERE id=?""",
-                ("delivered" if success else "failed", error, int(success), delivery_id))
-
-    def list_webhook_deliveries(self, limit: int = 50, owner_user_id: int | None = None):
-        with self._connect() as db:
-            if owner_user_id is None:
-                rows = db.execute("SELECT id,endpoint_id,event,status,attempts,last_error,delivered_at,created_at,updated_at FROM webhook_deliveries ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
-            else:
-                rows = db.execute("SELECT d.id,d.endpoint_id,d.event,d.status,d.attempts,d.last_error,d.delivered_at,d.created_at,d.updated_at FROM webhook_deliveries d JOIN webhook_endpoints e ON e.id=d.endpoint_id WHERE e.owner_user_id=? ORDER BY d.created_at DESC LIMIT ?", (int(owner_user_id), limit)).fetchall()
-        return [dict(row) for row in rows]
-
     def list_api_keys(self, owner_user_id: int | None = None):
         with self._connect() as db:
             where = " WHERE owner_user_id=?" if owner_user_id is not None else ""
@@ -3808,35 +3810,6 @@ class SettingsStore:
                 return False
             db.execute("UPDATE api_keys SET last_used_at=CURRENT_TIMESTAMP WHERE id=?", (row["id"],))
         return {"id": row["id"], "name": row["name"], "scopes": list(scopes), "owner_user_id": row["owner_user_id"]}
-
-    def claim_idempotency(self, client: str, request_key: str):
-        with self._connect() as db:
-            db.execute("DELETE FROM api_idempotency WHERE created_at<datetime('now','-24 hours')")
-            row = db.execute("SELECT call_id FROM api_idempotency WHERE client=? AND request_key=?", (client, request_key)).fetchone()
-            if row:
-                return False, row["call_id"]
-            try:
-                db.execute("INSERT INTO api_idempotency(client,request_key) VALUES(?,?)", (client, request_key))
-                return True, None
-            except DB_INTEGRITY_ERRORS:
-                row = db.execute("SELECT call_id FROM api_idempotency WHERE client=? AND request_key=?", (client, request_key)).fetchone()
-                return False, row["call_id"] if row else None
-
-    def finish_idempotency(self, client: str, request_key: str, call_id: str | None):
-        with self._connect() as db:
-            if call_id:
-                db.execute("UPDATE api_idempotency SET call_id=? WHERE client=? AND request_key=?", (call_id, client, request_key))
-            else:
-                db.execute("DELETE FROM api_idempotency WHERE client=? AND request_key=?", (client, request_key))
-
-    def delete_webhook(self, webhook_id, owner_user_id: int | None = None):
-        with self._connect() as db:
-            if owner_user_id is not None and not db.execute("SELECT 1 FROM webhook_endpoints WHERE id=? AND owner_user_id=?", (int(webhook_id), int(owner_user_id))).fetchone():
-                raise ValueError("Webhook not found")
-            db.execute("UPDATE webhook_deliveries SET status='failed',attempts=5,last_error='webhook deleted',updated_at=CURRENT_TIMESTAMP WHERE endpoint_id=? AND status!='delivered'", (int(webhook_id),))
-            result = db.execute("DELETE FROM webhook_endpoints WHERE id=?", (int(webhook_id),))
-            if result.rowcount == 0:
-                raise ValueError("Webhook not found")
 
     def delete_provider(self, provider_id):
         with self._connect() as db:
@@ -4179,7 +4152,7 @@ class SettingsStore:
                 # browser RTCIceServer list or the softphone would be handed
                 # config its RTCPeerConnection rejects at call time.
                 parse_ice_servers(text)
-            if key == "recording_format" and text not in {"wav", "wav49", "gsm", "slin16"}:
+            if key == "recording_format" and text not in {"wav", "wav49", "gsm", "sln16", "slin16"}:
                 raise ValueError("Unsupported recording format")
             if key in {"recording_enabled", "recording_announcement", "recording_beep", "webrtc_enabled"} and text.lower() not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
                 raise ValueError(f"Invalid value for {key}")
@@ -4518,19 +4491,13 @@ def register_admin(app, config, on_telephony_change=None):
         return wrapped
 
     def login_rate_limited():
-        username = str((request.get_json(silent=True) or request.form).get("username", "")).strip().lower()[:80]
-        now = time.monotonic()
-        keys = [f"ip:{request.remote_addr or 'unknown'}", f"user:{username}"]
-        limited = False
-        for key in keys:
-            bucket = _LOGIN_BUCKETS[key]
-            while bucket and now - bucket[0] >= _LOGIN_WINDOW:
-                bucket.popleft()
-            if len(bucket) >= _LOGIN_LIMIT:
-                limited = True
-            else:
-                bucket.append(now)
-        return limited
+        data = request.get_json(silent=True) or request.form
+        username = str(data.get("username", "")).strip().lower()[:80] if hasattr(data, "get") else ""
+        limiter = current_app.extensions["rate_limiter"]
+        ip_limited = limiter.limited(f"login:ip:{request.remote_addr or 'unknown'}", _LOGIN_LIMIT, _LOGIN_WINDOW)
+        if ip_limited:
+            return True
+        return bool(username) and limiter.limited(f"login:user:{username}", _LOGIN_LIMIT, _LOGIN_WINDOW)
 
     @app.get("/admin-assets/<path:filename>")
     def admin_asset(filename):
@@ -4547,12 +4514,8 @@ def register_admin(app, config, on_telephony_change=None):
             return jsonify({"error": "too many signup attempts; try again later"}), 429
         try:
             data = request.get_json(silent=True) or {}
-            required = {"full_name": "Name", "company_name": "Company name", "job_role": "Role", "phone": "Phone number"}
-            missing = [label for field, label in required.items() if not str(data.get(field, "")).strip()]
-            if missing:
-                raise ValueError(f"Required fields: {', '.join(missing)}")
-            data.update({"role": "user", "extension": "", "active": True})
-            user_id = store.save_user(data)
+            from .accounts import create_customer
+            user_id = create_customer(store, data)
             store.add_activity(user_id, user_id, "customer.signup", "customer", user_id, f"{data['company_name']} account created")
             store.add_notification(user_id, "welcome", "Welcome to EIP Telephony", "Request a phone number to begin configuring your telephony environment.")
             return jsonify({"ok": True, "user_id": user_id, "message": "Account created. Sign in to continue."}), 201
@@ -4604,6 +4567,8 @@ def register_admin(app, config, on_telephony_change=None):
         if login_rate_limited():
             return jsonify({"error": "too many login attempts"}), 429
         data = request.get_json(silent=True) or request.form
+        if not hasattr(data, "get"):
+            return jsonify({"error": "JSON object required"}), 400
         try:
             user = store.authenticate(str(data.get("username", "")), str(data.get("password", "")))
         except Exception:
@@ -4695,7 +4660,7 @@ def register_admin(app, config, on_telephony_change=None):
             "email_config": store.get_email_config() if is_admin else {},
             "email_deliveries": store.list_voicemail_deliveries() if is_admin else [],
             "call_summary": current_app.extensions["telephony_service"].store.summary(
-                extensions=store.call_extension_names(user_id) if not is_admin else None,
+                owner_user_id=user_id if not is_admin else None,
             ),
             "voicemail_summary": {
                 "total": len(voicemail_messages), "new": sum(row["folder"] == "inbox" for row in voicemail_messages),
@@ -5137,7 +5102,7 @@ def register_admin(app, config, on_telephony_change=None):
         except ValueError:
             return jsonify({"error": "invalid pagination"}), 400
         calls, total = current_app.extensions["telephony_service"].store.search(
-            extension=extension or None, extensions=owned_extensions if not extension else None,
+            extension=extension or None, owner_user_id=int(session["admin_user_id"]) if session.get("admin_role") != "admin" else None,
             status=status or None, recordings_only=recordings_only,
             query=query or None, number=number or None, limit=limit, offset=offset,
         )
@@ -5147,8 +5112,7 @@ def register_admin(app, config, on_telephony_change=None):
         calls = current_app.extensions["telephony_service"].store.all()
         if session.get("admin_role") == "admin":
             return calls
-        owned = set(store.call_extension_names(int(session["admin_user_id"])))
-        return [call for call in calls if call.extension in owned]
+        return [call for call in calls if call.owner_user_id == int(session["admin_user_id"])]
 
     @app.get("/admin/api/calls/export.csv")
     @login_required
@@ -5223,8 +5187,6 @@ def register_admin(app, config, on_telephony_change=None):
             return jsonify({"error": "administrators manage the platform and do not place calls"}), 403
         data = request.get_json(silent=True) or {}
         phone = str(data.get("phone", "")).strip()
-        if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
-            return jsonify({"error": "Phone must be a valid E.164 number"}), 400
         extension = str(data.get("extension") or "").strip()
         owner = None if session.get("admin_role") == "admin" else int(session["admin_user_id"])
         available = store.list_extensions(owner)
@@ -5239,6 +5201,10 @@ def register_admin(app, config, on_telephony_change=None):
             extension = store.extension_key_for_digits(extension, owner)
         if not any(row["key"] == extension and row["active"] for row in available):
             return jsonify({"error": "Active extension is required"}), 400
+        source = store.get_outbound_number(extension)
+        phone = normalize_dial_number(phone, source["number"] if source else "")
+        if not re.fullmatch(r"\+[1-9]\d{7,14}", phone):
+            return jsonify({"error": "Phone must include a valid country code"}), 400
         try:
             call = current_app.extensions["telephony_service"].start_outbound(
                 phone=phone, extension=extension, contact_id=data.get("contact_id"), member_id=data.get("member_id"),
@@ -5288,6 +5254,52 @@ def register_admin(app, config, on_telephony_change=None):
             return jsonify({"ok": True})
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
+
+    def greeting_mailbox(extension):
+        # Require an exact scoped key/mailbox, never guess between two 101s.
+        owner = None if session.get("admin_role") == "admin" else int(session["admin_user_id"])
+        row = next((row for row in store.list_extensions(owner)
+                    if extension in {str(row["key"]), extension_mailbox(row["key"])}), None)
+        return extension_mailbox(row["key"]) if row else None
+
+    @app.route("/admin/api/voicemail-greetings/<extension>", methods=["GET", "POST", "DELETE"])
+    @login_required
+    def admin_voicemail_greeting(extension):
+        mailbox = greeting_mailbox(extension)
+        if not mailbox:
+            return jsonify({"error": "extension not found"}), 404
+        voicemail = current_app.extensions["voicemail_store"]
+        try:
+            if request.method == "POST":
+                # Flask's normal 64 KiB API cap is too small for PCM audio.
+                # Override only this authenticated, ownership-checked upload;
+                # retain a bounded multipart allowance and validate audio below.
+                request.max_content_length = 2_100_000
+                if request.content_length and request.content_length > 2_100_000:
+                    return jsonify({"error": "Greeting upload is too large"}), 413
+                upload = request.files.get("greeting")
+                if not upload:
+                    return jsonify({"error": "Choose a greeting audio file"}), 400
+                voicemail.save_greeting(mailbox, upload.stream.read(2_000_001))
+            elif request.method == "DELETE":
+                voicemail.reset_greeting(mailbox)
+            path = voicemail.greeting_path(mailbox)
+            return jsonify({"custom": bool(path), "mailbox": mailbox})
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @app.get("/admin/api/voicemail-greetings/<extension>/file")
+    @login_required
+    def admin_voicemail_greeting_file(extension):
+        mailbox = greeting_mailbox(extension)
+        if not mailbox:
+            return jsonify({"error": "extension not found"}), 404
+        path = current_app.extensions["voicemail_store"].greeting_path(mailbox)
+        if not path:
+            return jsonify({"error": "No personal greeting set"}), 404
+        response = send_file(path, conditional=True)
+        response.headers["Cache-Control"] = "private, no-store"
+        return response
 
     @app.get("/admin/api/voicemails")
     @login_required
@@ -5394,21 +5406,45 @@ def register_admin(app, config, on_telephony_change=None):
         status = 200 if result.get("ok") else (404 if result.get("error") == "webhook not found" else 502)
         return jsonify(result), status
 
+    @app.delete("/admin/api/recordings/<call_id>")
+    @login_required
+    def admin_delete_recording(call_id):
+        service = current_app.extensions["telephony_service"]
+        call = service.store.get(call_id)
+        if (not call or (session.get("admin_role") != "admin"
+                         and call.owner_user_id != int(session["admin_user_id"]))):
+            return jsonify({"error": "recording not found"}), 404
+        if call.recording_status == "deleted":
+            return jsonify({"ok": True})
+        if not call.recording_name and call.recording_status != "failed":
+            return jsonify({"error": "recording not found"}), 404
+        if not call.ended_at or call.recording_status in {"recording", "finalizing"}:
+            return jsonify({"error": "Wait for the call and recording to finish before deleting"}), 409
+        if call.recording_name:
+            try:
+                deleted = service.asterisk.delete_stored_recording(call.recording_name, missing_ok=True)
+            except Exception:
+                current_app.logger.exception("Recording deletion failed for call %s", call_id)
+                deleted = False
+            if not deleted:
+                return jsonify({"error": "Asterisk could not delete the audio. Nothing was removed from the list; try again after checking ARI connectivity."}), 502
+        service.store.update(call_id, recording_status="deleted", recording_path=None, recording_error=None)
+        return jsonify({"ok": True})
+
     @app.get("/admin/api/recordings/<call_id>/file")
     @login_required
     def admin_recording_file(call_id):
         service = current_app.extensions["telephony_service"]
         call = service.store.get(call_id)
-        if call and session.get("admin_role") != "admin" and not any(
-            row["key"] == call.extension for row in store.list_extensions(int(session["admin_user_id"]))
-        ):
+        if call and session.get("admin_role") != "admin" and call.owner_user_id != int(session["admin_user_id"]):
             return jsonify({"error": "recording not found"}), 404
         if not call or not call.recording_name or call.recording_status not in {"finalized", "available"}:
             return jsonify({"error": "recording not found"}), 404
         upstream = service.asterisk.open_stored_recording(call.recording_name, request.headers.get("Range"))
         if upstream is None:
             return jsonify({"error": "recording not found"}), 404
-        headers = {"Content-Disposition": f'inline; filename="{call.recording_name}.{call.recording_format or "wav"}"'}
+        disposition = "attachment" if request.args.get("download") == "1" else "inline"
+        headers = {"Content-Disposition": f'{disposition}; filename="{call.recording_name}.{call.recording_format or "wav"}"'}
         for header in ("Content-Length", "Content-Range", "Accept-Ranges"):
             if upstream.headers.get(header):
                 headers[header] = upstream.headers[header]
@@ -5590,6 +5626,12 @@ def register_admin(app, config, on_telephony_change=None):
             target = str(data.get("target") or "").strip()
             owner = flow_owner(data, target_type, target, data.get("phone_number"))
             if target_type == "number":
+                # An explicit save locks the selected members, even if the flow
+                # still looks exactly like the generated 25-second default.
+                route = data.get("route") or {}
+                for node in route.get("nodes") or []:
+                    if isinstance(node, dict):
+                        node.pop("auto_expand", None)
                 route_id = store.save_call_route(owner, data)
                 label = data.get("phone_number")
             else:
@@ -5646,7 +5688,7 @@ def register_admin(app, config, on_telephony_change=None):
         try:
             data = request.get_json(silent=True) or {}
             data.update({"role": "user", "extension": ""})
-            user_id = store.save_user(data, int(session["admin_user_id"]))
+            user_id = update_user_as_admin(store, data, int(session["admin_user_id"]))
             return jsonify({"ok": True, "user_id": user_id})
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400
@@ -5657,7 +5699,7 @@ def register_admin(app, config, on_telephony_change=None):
         try:
             data = request.get_json(silent=True) or {}
             data.update({"role": "admin", "extension": "", "active": True})
-            user_id = store.save_user(data, int(session["admin_user_id"]))
+            user_id = update_user_as_admin(store, data, int(session["admin_user_id"]))
             return jsonify({"ok": True, "user_id": user_id}), 201
         except (ValueError, TypeError) as exc:
             return jsonify({"error": str(exc)}), 400

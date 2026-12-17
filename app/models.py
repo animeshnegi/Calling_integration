@@ -35,19 +35,24 @@ class Call:
     recording_name: str | None = None
     recording_format: str | None = None
     recording_status: str | None = None
+    recording_error: str | None = None
     recording_path: str | None = None
     disposition: str | None = None
     notes: str | None = None
+    owner_user_id: int | None = None
+    routing_plan: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        data = asdict(self)
+        data.pop("routing_plan", None)
+        return data
 
 
 _COLUMNS = (
     "call_id", "contact_id", "member_id", "extension", "phone", "caller_id_number", "provider", "direction", "status",
     "answered", "started_at", "answered_at", "ended_at", "duration_seconds", "employee_channel_id",
     "employee_channel_ids", "customer_channel_id", "bridge_id", "recording_name", "recording_format", "recording_status",
-    "recording_path", "disposition", "notes",
+    "recording_error", "recording_path", "disposition", "notes", "owner_user_id", "routing_plan",
 )
 
 
@@ -98,6 +103,12 @@ class CallStore:
                 )
             """)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(calls)").fetchall()}
+            if "recording_error" not in columns:
+                db.execute("ALTER TABLE calls ADD COLUMN recording_error TEXT")
+            if "routing_plan" not in columns:
+                db.execute("ALTER TABLE calls ADD COLUMN routing_plan TEXT")
+            if "owner_user_id" not in columns:
+                db.execute("ALTER TABLE calls ADD COLUMN owner_user_id INTEGER")
             if "caller_id_number" not in columns:
                 db.execute("ALTER TABLE calls ADD COLUMN caller_id_number TEXT")
             if "employee_channel_ids" not in columns:
@@ -106,6 +117,7 @@ class CallStore:
             db.execute("CREATE INDEX IF NOT EXISTS idx_calls_customer_channel ON calls(customer_channel_id)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_calls_recording_name ON calls(recording_name)")
             db.execute("CREATE INDEX IF NOT EXISTS idx_calls_started_at ON calls(started_at)")
+            db.execute("CREATE INDEX IF NOT EXISTS idx_calls_owner_started_at ON calls(owner_user_id,started_at)")
 
     @staticmethod
     def _from_row(row: Any | None) -> Call | None:
@@ -116,6 +128,11 @@ class CallStore:
         return Call(**data)
 
     def create(self, call: Call) -> Call:
+        resolver = getattr(self, "owner_resolver", None)
+        if resolver and call.owner_user_id is None:
+            call.owner_user_id = resolver(call.extension)
+            if call.owner_user_id is None:
+                call.owner_user_id = -1  # platform or unresolved: never infer a future tenant
         values = [getattr(call, col) for col in _COLUMNS]
         values[_COLUMNS.index("answered")] = int(call.answered)
         with self._lock, self._connect() as db:
@@ -153,6 +170,22 @@ class CallStore:
             db.execute(f"UPDATE calls SET {assignments} WHERE call_id=?", values)
             return self._from_row(db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone())
 
+    def finish_once(self, call_id: str, *, status: str, ended_at: str, duration_seconds: int) -> Call | None:
+        """Persist the terminal transition once, even across worker instances.
+
+        A failed call is terminal only once ended_at is set: originate errors
+        can set status=failed before teardown has run.
+        """
+        with self._lock, self._connect() as db:
+            result = db.execute(
+                "UPDATE calls SET status=?,ended_at=?,duration_seconds=? "
+                "WHERE call_id=? AND ended_at IS NULL",
+                (status, ended_at, duration_seconds, call_id),
+            )
+            if not result.rowcount:
+                return None
+            return self._from_row(db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone())
+
     def all(self) -> list[Call]:
         with self._connect() as db:
             rows = db.execute("SELECT * FROM calls ORDER BY started_at DESC").fetchall()
@@ -166,6 +199,24 @@ class CallStore:
                 "WHERE call_id=? AND recording_status='recording'", (call_id,),
             )
 
+    def mark_recording_failed(self, call_id: str, error: str) -> Call | None:
+        """A delayed start error must not undo a finish event or user deletion."""
+        with self._lock, self._connect() as db:
+            db.execute("UPDATE calls SET recording_status='failed',recording_error=? WHERE call_id=? AND (recording_status IS NULL OR recording_status IN ('recording','finalizing','failed'))", (error, call_id))
+            return self._from_row(db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone())
+
+    def reconcile_recording(self, call_id: str, *, recording_format: str | None, recording_path: str | None) -> Call | None:
+        """A stale recovery result must never resurrect user-deleted audio."""
+        with self._lock, self._connect() as db:
+            result = db.execute(
+                "UPDATE calls SET recording_status='finalized',recording_error=NULL,recording_format=?,recording_path=? "
+                "WHERE call_id=? AND recording_status IN ('failed','recording','finalizing')",
+                (recording_format, recording_path, call_id),
+            )
+            if not result.rowcount:
+                return None
+            return self._from_row(db.execute("SELECT * FROM calls WHERE call_id=?", (call_id,)).fetchone())
+
     def stale_recordings(self) -> list[Call]:
         """Calls whose recording started but never reported finished.
 
@@ -177,7 +228,10 @@ class CallStore:
             rows = db.execute(
                 "SELECT * FROM calls WHERE recording_name IS NOT NULL AND recording_status IN ('recording','finalizing')"
             ).fetchall()
-        return [self._from_row(row) for row in rows if row is not None]
+            # A start response can be lost after Asterisk has already begun
+            # writing. Positive stored-file evidence can repair that false failure.
+            failed = db.execute("SELECT * FROM calls WHERE recording_name IS NOT NULL AND recording_status='failed' AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT 200").fetchall()
+        return [self._from_row(row) for row in [*rows, *failed] if row is not None]
 
     def search(
         self,
@@ -190,10 +244,14 @@ class CallStore:
         number: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        owner_user_id: int | None = None,
     ) -> tuple[list[Call], int]:
         """Return a filtered, paginated call list and total result count."""
         clauses: list[str] = []
         values: list[Any] = []
+        if owner_user_id is not None:
+            clauses.append("owner_user_id=?")
+            values.append(owner_user_id)
         if extension:
             clauses.append("extension=?")
             values.append(extension)
@@ -228,7 +286,7 @@ class CallStore:
             ).fetchall()
         return [self._from_row(row) for row in rows if row is not None], total
 
-    def summary(self, extension: str | None = None, extensions: list[str] | None = None) -> dict[str, int]:
+    def summary(self, extension: str | None = None, extensions: list[str] | None = None, owner_user_id: int | None = None) -> dict[str, int]:
         if extension:
             where, values = " WHERE extension=?", (extension,)
         elif extensions is not None:
@@ -236,6 +294,9 @@ class CallStore:
             values = tuple(extensions)
         else:
             where, values = "", ()
+        if owner_user_id is not None:
+            where += (" AND " if where else " WHERE ") + "owner_user_id=?"
+            values = (*values, owner_user_id)
         with self._connect() as db:
             row = db.execute(f"""
                 SELECT COUNT(*) AS total,

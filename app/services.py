@@ -14,10 +14,14 @@ from typing import Any
 
 import requests
 
+from .dialing import normalize_dial_number
+from . import webhook_transport
+
 from .admin import (
     browser_username, endpoint_name as extension_endpoint, extension_digits, extension_key, extension_mailbox,
     extension_scope,
 )
+from .asterisk_client import AsteriskError
 from .config import Config
 from .models import Call, CallStore
 
@@ -43,6 +47,15 @@ class TelephonyService:
         self.config = config
         self.store = store or CallStore(getattr(config, "DATABASE_URI", "") or config.CALLS_DB_PATH)
         self.settings_store = settings_store
+        if settings_store:
+            self.store.owner_resolver = settings_store.get_call_owner
+            # Freeze legacy ownership once; ambiguous bare digits fail closed.
+            with self.store._connect() as db:
+                legacy = db.execute("SELECT call_id,extension FROM calls WHERE owner_user_id IS NULL").fetchall()
+                for row in legacy:
+                    owner = settings_store.get_call_owner(row["extension"])
+                    db.execute("UPDATE calls SET owner_user_id=? WHERE call_id=? AND owner_user_id IS NULL",
+                               (owner if owner is not None else -1, row["call_id"]))
         self._finalizing: set[str] = set()
         self._finalize_lock = threading.Lock()
         # Channel id -> call id for every leg of a call that is ringing several
@@ -164,7 +177,8 @@ class TelephonyService:
     def _recording_settings(self, extension: str | None = None) -> dict[str, Any]:
         settings = self.settings_store.get_settings() if self.settings_store else {}
         fmt = str(settings.get("recording_format", "wav")).lower().strip()
-        if fmt not in {"wav", "wav49", "gsm", "slin16"}:
+        fmt = "sln16" if fmt == "slin16" else fmt
+        if fmt not in {"wav", "wav49", "gsm", "sln16"}:
             fmt = "wav"
         try:
             max_duration = max(0, int(settings.get("recording_max_duration_seconds", "0")))
@@ -230,9 +244,13 @@ class TelephonyService:
             signature = hmac.new(token.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
             headers["X-EngineerIP-Signature"] = f"sha256={signature}"
         try:
-            response = requests.post(url, data=body, headers=headers, timeout=5)
-            return response.ok, response.status_code, None if response.ok else f"HTTP {response.status_code}"
-        except requests.RequestException as exc:
+            response = webhook_transport.post(url, data=body, headers=headers, timeout=(3, 5))
+            try:
+                ok = 200 <= response.status_code < 300
+                return ok, response.status_code, None if ok else f"HTTP {response.status_code}"
+            finally:
+                response.close()
+        except (requests.RequestException, ValueError, OSError) as exc:
             return False, None, exc.__class__.__name__
 
     def _webhook_endpoints(self, event: str, owner_user_id: int | None = None) -> list[dict[str, Any]]:
@@ -254,7 +272,8 @@ class TelephonyService:
         payload = {"event": event, "call": call.to_dict()}
         if extra:
             payload.update(extra)
-        owner = self.settings_store.get_extension_owner(call.extension) if self.settings_store else None
+        owner = call.owner_user_id
+        owner = owner if owner is not None and owner >= 0 else None
         for endpoint in self._webhook_endpoints(event, owner):
             if endpoint.get("id") is not None and self.settings_store:
                 try:
@@ -269,7 +288,7 @@ class TelephonyService:
         if not self.settings_store:
             return 0
         delivered = 0
-        for item in self.settings_store.pending_webhook_deliveries():
+        for item in self.settings_store.pending_webhook_deliveries(limit=10):
             endpoint = item["endpoint"]
             ok, _, error = self._send_webhook(endpoint["url"], endpoint.get("token", ""), item["payload"], item["id"])
             self.settings_store.finish_webhook_delivery(item["id"], ok, error)
@@ -290,7 +309,7 @@ class TelephonyService:
         ok, status, error = self._send_webhook(endpoint["url"], endpoint.get("token", ""), payload)
         return {"ok": ok, "status_code": status, "error": error}
 
-    def start_outbound(self, *, phone: str, extension: str, contact_id=None, member_id=None, provider=None, caller_id_number=None) -> Call:
+    def start_outbound(self, *, phone: str, extension: str, contact_id=None, member_id=None, provider=None, caller_id_number=None, call_id=None) -> Call:
         if not self.ari_ready():
             raise RuntimeError("ARI event worker is not ready")
         source = self.settings_store.get_outbound_number(extension, caller_id_number) if self.settings_store else None
@@ -298,8 +317,9 @@ class TelephonyService:
             raise RuntimeError("No active callback number is assigned to this extension")
         if source and provider and source["provider"] != provider:
             raise RuntimeError("The selected callback number belongs to a different provider")
+        phone = normalize_dial_number(phone, source["number"] if source else "")
         provider_endpoint, provider_name = self._provider_endpoint(source["provider"] if source else provider)
-        call_id = str(uuid.uuid4())
+        call_id = call_id or str(uuid.uuid4())
         call = Call(
             call_id=call_id,
             contact_id=str(contact_id) if contact_id is not None else None,
@@ -438,7 +458,6 @@ class TelephonyService:
 
     # How long a caller has to press the next digit when what they typed could
     # still grow into a longer extension.
-    IVR_INTERDIGIT = 1.4
     # What to play when the chosen voice has no recording installed yet: the
     # stock Asterisk prompt asks the caller the same thing, so the menu works
     # before an operator drops in a custom greeting.
@@ -479,6 +498,63 @@ class TelephonyService:
             if resolved is not None:
                 return resolved
         return None
+
+    def start_phone_outbound(self, channel: dict[str, Any], phone: str, extension: str) -> Call | None:
+        """Adopt the already existing registered phone leg, without calling it back."""
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            return None
+        existing = self.store.find_by_channel(channel_id)
+        if existing:
+            return existing
+        row = self.settings_store.extension_row(extension) if self.settings_store else None
+        source = self.settings_store.get_outbound_number(extension) if row and row.get("active") else None
+        phone = normalize_dial_number(phone, source["number"] if source else "")
+        if not source or not re.fullmatch(r"\+?[0-9]{4,20}", phone):
+            self._hangup_quietly(channel_id)
+            return None
+        try:
+            _, provider = self._provider_endpoint(source["provider"])
+        except Exception:
+            logger.exception("Cannot resolve outbound provider for extension %s", extension)
+            self._hangup_quietly(channel_id)
+            return None
+        call = self.store.create(Call(
+            call_id=str(uuid.uuid4()), contact_id=None, member_id=None,
+            extension=str(row["key"]), phone=phone, direction="outbound",
+            caller_id_number=source["number"], provider=provider,
+            employee_channel_id=channel_id, status="employee_answered",
+        ))
+        self.notify_crm("call.started", call)
+        self._start_customer(call)
+        return self.store.get(call.call_id)
+
+    def start_internal(self, channel: dict[str, Any], destination: str, source: str) -> Call | None:
+        """Track a registered extension's direct SIP call using the ARI recorder."""
+        channel_id = str(channel.get("id") or "")
+        if not channel_id:
+            return None
+        existing = self.store.find_by_channel(channel_id)
+        if existing:
+            return existing
+        caller = self.settings_store.extension_row(source) if self.settings_store else None
+        target = self.settings_store.extension_row(destination) if self.settings_store else None
+        if (not caller or not target or not caller.get("active") or not target.get("active")
+                or caller.get("owner_user_id") != target.get("owner_user_id")):
+            self._hangup_quietly(channel_id)
+            return None
+        key = str(target["key"])
+        call = self.store.create(Call(
+            call_id=str(uuid.uuid4()), contact_id=None, member_id=None,
+            extension=key, phone=str(caller["key"]), direction="internal",
+            caller_id_number=str(target.get("number") or ""),
+            owner_user_id=target.get("owner_user_id"), status="ringing",
+            customer_channel_id=channel_id,
+        ))
+        self.notify_crm("call.started", call)
+        plan = self.settings_store.selected_desk_plan(key, str(target.get("number") or ""), target.get("owner_user_id"))
+        self._ring_inbound_stage(call, plan)
+        return self.store.get(call.call_id)
 
     def start_inbound(self, channel: dict[str, Any], did: str, extension: str) -> Call | None:
         current = self._resolve_inbound_extension(did, extension)
@@ -537,7 +613,6 @@ class TelephonyService:
         # an extension's own number, every device for a customer's main line, a
         # whole group when the customer built one.
         plan = self.settings_store.inbound_plan(number, extension)
-        destinations = list(plan.get("destinations", [extension]))
         call = Call(
             call_id=call_id, contact_id=None, member_id=None, extension=extension, phone=caller,
             caller_id_number=number, provider=(owned or incoming_number or {}).get("provider"),
@@ -551,29 +626,67 @@ class TelephonyService:
             # an extension, so there is no employee to report as ringing yet.
             return self._start_ivr(call, channel, plan)
         self.notify_crm("call.employee_ringing", call)
-        legs: list[tuple[str, str]] = []
-        ring_timeout = int(plan.get("timeout") or 30)
-        desk_timeouts = plan.get("timeouts") or {}
-        dial_plan = [
-            (destination, target)
-            for destination in destinations
-            for target in self.dial_endpoints(destination, number)
-        ]
-        for index, (destination, target) in enumerate(dial_plan):
-            try:
-                leg = self.asterisk.create_inbound_employee_leg(
-                    call_id, destination, channel_id, index=index, endpoint=target,
-                    timeout=int(desk_timeouts.get(destination, ring_timeout)),
-                )
-            except Exception:
-                continue
-            legs.append((str(leg), destination))
-            self._leg_index[str(leg)] = call_id
-        if not legs:
-            self._inbound_no_answer(self.store.get(call_id), plan, "inbound_no_ringing_device")
-            return self.store.get(call_id)
-        self.store.update(call_id, employee_channel_id=legs[0][0], employee_channel_ids=",".join(f"{leg}|{ext}" for leg, ext in legs))
+        self._ring_inbound_stage(self.store.get(call_id), plan)
         return self.store.get(call_id)
+
+    def _ring_inbound_stage(self, call: Call, plan: dict) -> None:
+        """Execute one ordered ring step; simultaneous members share a stage.
+
+        Persist the remaining steps and no-answer target so a config edit or
+        worker restart cannot change the journey of a call already ringing.
+        """
+        stages = list(plan.get("ring_stages") or [])
+        if not stages and "ring_stages" not in plan:
+            stages = [{"destinations": list(plan.get("destinations") or []),
+                       "timeout": int(plan.get("timeout") or 25), "timeouts": plan.get("timeouts") or {}}]
+        next_index = int(plan.get("next_leg_index") or 0)
+        while stages:
+            stage = stages.pop(0)
+            legs = []
+            # Overlapping groups or repeated members must not ring the same SIP
+            # device twice in one simultaneous stage. Later stages remain intact.
+            dialed_targets = set()
+            for destination in stage["destinations"]:
+                for target in self.dial_endpoints(destination, call.caller_id_number or ""):
+                    if target in dialed_targets:
+                        continue
+                    dialed_targets.add(target)
+                    index = next_index
+                    next_index += 1
+                    try:
+                        leg = self.asterisk.create_inbound_employee_leg(
+                            call.call_id, destination, call.customer_channel_id or "", index=index, endpoint=target,
+                            timeout=int((stage.get("timeouts") or {}).get(destination, stage.get("timeout") or 25)),
+                        )
+                    except Exception:
+                        logger.exception("Inbound ring leg failed for call %s", call.call_id)
+                        continue
+                    legs.append((str(leg), destination))
+                    self._leg_index[str(leg)] = call.call_id
+            current_plan = {**plan, "ring_stages": stages, "next_leg_index": next_index}
+            if legs:
+                for old_leg, _ in self._leg_pairs(call):
+                    self._leg_index.pop(old_leg, None)
+                for leg, _ in legs:
+                    self._leg_index[leg] = call.call_id
+                self.store.update(call.call_id, employee_channel_id=legs[0][0], extension=legs[0][1],
+                                  employee_channel_ids=",".join(f"{leg}|{ext}" for leg, ext in legs),
+                                  routing_plan=json.dumps(current_plan))
+                return
+        final_plan = {**plan, "ring_stages": [], "next_leg_index": next_index}
+        self.store.update(call.call_id, routing_plan=json.dumps(final_plan))
+        self._inbound_no_answer(self.store.get(call.call_id), final_plan, "inbound_not_answered")
+
+    def _saved_inbound_plan(self, call: Call) -> dict:
+        if call.routing_plan:
+            return json.loads(call.routing_plan)
+        plan = self.settings_store.inbound_plan(call.caller_id_number or "", call.extension) if self.settings_store else {}
+        if (plan.get("kind") == "ivr" or call.status == "ringing_fallback") and self.settings_store:
+            row = self.settings_store.extension_row(call.extension)
+            return self.settings_store.selected_desk_plan(call.extension, call.caller_id_number or "", row.get("owner_user_id") if row else None)
+        # Calls started by an older worker have already rung the original list.
+        plan.pop("ring_stages", None)
+        return plan
 
     def _inbound_no_answer(self, call: Call, plan: dict, reason: str = "inbound_not_answered") -> None:
         """One incoming no-answer path, including desks with ringing disabled."""
@@ -644,10 +757,15 @@ class TelephonyService:
         fallbacks = [str(value) for value in (plan.get("fallbacks") or []) if str(value)]
         if not fallbacks:
             return False
-        next_plan = {**plan, "destinations": fallbacks}
+        # Forwarding to another desk is a new ring step, not more time on
+        # the original number step. Do not inherit its ceiling or per-desk map.
+        next_plan = {**plan, "destinations": fallbacks, "ring_stages": [],
+                     "timeout": 120,
+                     "timeouts": {key: int((plan.get("fallback_timeouts") or {}).get(key, 25)) for key in fallbacks}}
         if self.settings_store and hasattr(self.settings_store, "apply_desk_handling"):
             row = self.settings_store.extension_row(fallbacks[0])
             next_plan = self.settings_store.apply_desk_handling(next_plan, fallbacks, call.caller_id_number or "", row.get("owner_user_id") if row else None)
+        self.store.update(call.call_id, routing_plan=json.dumps(next_plan))
         if not next_plan["destinations"]:
             updated = self.store.update(call.call_id, extension=fallbacks[0], status="ringing_fallback")
             self._inbound_no_answer(updated, next_plan)
@@ -713,11 +831,18 @@ class TelephonyService:
         if not session:
             return
         media = str(session["plan"].get("media") or "sound:custom/ivr-welcome")
+        if session.get("playback_id"):
+            try:
+                self.asterisk.stop_playback(session["playback_id"])
+            except Exception:
+                logger.warning("Could not stop expired IVR playback for channel %s", channel_id)
         try:
             self.asterisk.answer_channel(channel_id)
         except Exception:
             pass
         playback_id = f"ivr-{session['call_id']}-{session['tries']}"
+        session["playback_id"] = playback_id
+        playing = True
         try:
             self.asterisk.play_channel_media(channel_id, media, playback_id=playback_id)
         except Exception:
@@ -728,14 +853,26 @@ class TelephonyService:
             try:
                 self.asterisk.play_channel_media(channel_id, self.IVR_STOCK_PROMPT, playback_id=playback_id)
             except Exception:
-                pass
-        session["deadline"] = time.monotonic() + session["input_timeout"]
+                playing = False
+        # Input time starts after PlaybackFinished, not while the greeting plays.
+        # A lost playback event must not strand a caller indefinitely (45s cap).
+        session["deadline"] = time.monotonic() + session["input_timeout"] + (45 if playing else 0)
         session["resolve_after"] = 0.0
 
     def _ivr_digit(self, channel_id: str, digit: str) -> None:
         session = self._ivr_sessions_map().get(channel_id)
         if not session or not digit or not digit.isdigit():
             return
+        # Barge-in ends the greeting. A delayed PlaybackFinished for it must
+        # not restart the input clock after the caller has begun typing.
+        playback_id = session.get("playback_id")
+        session["playback_id"] = ""
+        session["deadline"] = time.monotonic() + session["input_timeout"]
+        if playback_id:
+            try:
+                self.asterisk.stop_playback(playback_id)
+            except Exception:
+                logger.warning("Could not stop IVR prompt on input for channel %s", channel_id)
         session["digits"] = (session["digits"] + digit)[:6]
         self._ivr_resolve(session, final=False)
 
@@ -751,7 +888,7 @@ class TelephonyService:
             if digits in key_map:
                 return self._ivr_dial(session, key_map[digits])
             if not final and any(str(key).startswith(digits) for key in key_map):
-                session["resolve_after"] = time.monotonic() + self.IVR_INTERDIGIT
+                session["resolve_after"] = session["deadline"]
                 return
             return self._ivr_retry(session, digits)
         keys = [str(key) for key in (session.get("keys") or [])]
@@ -774,7 +911,7 @@ class TelephonyService:
         if candidates and not final:
             # "1" cannot be dialled while "101" and "106" both exist: give the
             # caller a moment for the next digit.
-            session["resolve_after"] = time.monotonic() + self.IVR_INTERDIGIT
+            session["resolve_after"] = session["deadline"]
             return
         return self._ivr_retry(session, digits)
 
@@ -793,34 +930,12 @@ class TelephonyService:
         self._ivr_sessions_map().pop(channel_id, None)
         self.asterisk.stop_playback(f"ivr-{session['call_id']}-{session['tries']}")
         call = self.store.get(session["call_id"])
-        plan = dict(session["plan"])
-        plan["destinations"] = [extension]
-        if self.settings_store and hasattr(self.settings_store, "apply_desk_handling"):
+        plan = {"destinations": [extension], "timeout": 25, "voicemail": "", "forward": ""}
+        if self.settings_store:
             row = self.settings_store.extension_row(extension)
-            owner = row.get("owner_user_id") if row else None
-            plan = self.settings_store.apply_desk_handling(plan, [extension], session.get("number") or "", owner)
-        self.store.update(call.call_id, extension=extension)
-        if not plan.get("destinations"):
-            self._inbound_no_answer(self.store.get(call.call_id), plan)
-            return
-        legs: list[str] = []
-        for index, target in enumerate(self.dial_endpoints(extension, session.get("number") or "")):
-            try:
-                leg = self.asterisk.create_inbound_employee_leg(
-                    session["call_id"], extension, channel_id, index=index, endpoint=target,
-                    timeout=int((plan.get("timeouts") or {}).get(extension, plan.get("timeout") or 30)),
-                )
-            except Exception:
-                continue
-            legs.append(str(leg))
-            self._leg_index[str(leg)] = session["call_id"]
-        if not legs:
-            self._inbound_no_answer(self.store.get(session["call_id"]), plan, "ivr_extension_unavailable")
-            return
-        self.store.update(
-            session["call_id"], extension=extension, employee_channel_id=legs[0],
-            employee_channel_ids=",".join(f"{leg}|{extension}" for leg in legs),
-        )
+            plan = self.settings_store.selected_desk_plan(extension, session.get("number") or "", row.get("owner_user_id") if row else None)
+        call = self.store.update(call.call_id, extension=extension)
+        self._ring_inbound_stage(call, plan)
         self.notify_crm("call.ivr_extension_selected", self.store.get(session["call_id"]), {"digits": session["digits"], "extension": extension})
 
     def _ivr_fallback(self, session: dict[str, Any], digits: str) -> None:
@@ -834,36 +949,13 @@ class TelephonyService:
         if fallback:
             return self._ivr_dial({**session, "digits": digits}, fallback)
         destinations = [str(value) for value in (plan.get("fallback_destinations") or [])]
-        if self.settings_store and hasattr(self.settings_store, "apply_desk_handling"):
-            number = session.get("number") or ""
-            owner = next((row.get("owner_user_id") for row in self.settings_store.list_numbers() if row["number"] == number), None)
-            plan = self.settings_store.apply_desk_handling({**plan, "destinations": destinations}, destinations, number, owner)
-            destinations = plan["destinations"]
-        if destinations:
-            legs: list[tuple[str, str]] = []
-            dial_plan = [
-                (destination, target)
-                for destination in destinations
-                for target in self.dial_endpoints(destination, session.get("number") or "")
-            ]
-            for index, (destination, target) in enumerate(dial_plan):
-                try:
-                    leg = self.asterisk.create_inbound_employee_leg(
-                        session["call_id"], destination, channel_id, index=index, endpoint=target,
-                    )
-                except Exception:
-                    continue
-                legs.append((str(leg), destination))
-                self._leg_index[str(leg)] = session["call_id"]
-            if legs:
-                self.store.update(
-                    session["call_id"], extension=legs[0][1],
-                    employee_channel_id=legs[0][0], employee_channel_ids=",".join(f"{leg}|{ext}" for leg, ext in legs),
-                )
-                self.notify_crm("call.ivr_fallback", self.store.get(session["call_id"]), {"digits": digits})
-                return
         call = self.store.get(session["call_id"])
-        self._inbound_no_answer(call, plan, "ivr_no_selection")
+        fallback_plan = {**plan, "destinations": destinations, "ring_stages": list(plan.get("fallback_stages") or [])}
+        if self.settings_store and destinations:
+            row = self.settings_store.extension_row(destinations[0])
+            fallback_plan = self.settings_store.apply_desk_handling(fallback_plan, destinations, session.get("number") or "", row.get("owner_user_id") if row else None)
+        self._ring_inbound_stage(call, fallback_plan)
+        self.notify_crm("call.ivr_fallback", self.store.get(session["call_id"]), {"digits": digits})
 
     def process_ivr_timeouts(self, now: float | None = None) -> int:
         """Called from the worker loop: move every waiting caller along."""
@@ -1009,6 +1101,16 @@ class TelephonyService:
             return
         bridge_id = f"bridge-{current.call_id}"
         try:
+            if current.direction == "internal":
+                # Unlike provider inbound calls the calling browser/phone has
+                # not been answered yet; answer only after the destination does.
+                self.asterisk.answer_channel(current.customer_channel_id)
+            elif (current.direction == "outbound"
+                  and current.employee_channel_id != f"{current.call_id}-employee"
+                  and not current.employee_channel_ids):
+                # Adopted phone/browser legs have not answered yet. Callback
+                # employee legs, in contrast, answered before customer dialing.
+                self.asterisk.answer_channel(current.employee_channel_id)
             self.asterisk.create_bridge(current.call_id)
             self.asterisk.add_channel_to_bridge(bridge_id, current.employee_channel_id)
             self.asterisk.add_channel_to_bridge(bridge_id, current.customer_channel_id)
@@ -1021,11 +1123,14 @@ class TelephonyService:
             except Exception:
                 pass
             self._hangup_call_channels(current)
-            updated = self.store.update(current.call_id, status="failed", ended_at=iso_now(), bridge_id=None, recording_status="failed")
+            updated = self.store.update(current.call_id, status="failed", ended_at=iso_now(), bridge_id=None, recording_status="failed", recording_error="Call bridge setup failed before recording could start. Check ARI worker and Asterisk bridge logs.")
             self.notify_crm("call.failed", updated, {"reason": "bridge_setup_failed"})
             return
         updated = self.store.update(current.call_id, bridge_id=bridge_id, status="bridged")
-        self.notify_crm("call.bridged", updated)
+        try:
+            self.notify_crm("call.bridged", updated)
+        except Exception:
+            logger.exception("Bridge notification failed for call %s; continuing recording setup", current.call_id)
         # Everything below is enhancement on top of a live, bridged call. A
         # failure here - a recorder that cannot write, a notification that
         # cannot queue - must never hang up the people already talking: the
@@ -1033,22 +1138,33 @@ class TelephonyService:
         try:
             recording = self._recording_settings(updated.extension)
             if not recording["enabled"]:
+                logger.info("Recording skipped for call %s extension %s: platform_enabled=%s extension_enabled=%s",
+                            updated.call_id, updated.extension, recording.get("platform_enabled"), recording.get("extension_enabled"))
                 return
             name = f"call-{updated.call_id}"
             # Persist intent first: a fast finish event must already be
             # correlatable, and a failed start must remain visible in history.
-            updated = self.store.update(updated.call_id, recording_name=name, recording_format=recording["format"], recording_status="recording")
+            updated = self.store.update(updated.call_id, recording_name=name, recording_format=recording["format"], recording_status="recording", recording_error=None)
             self.asterisk.start_bridge_recording(bridge_id, name, recording["format"], recording["beep"], recording["max_duration"])
-            self.notify_crm("call.recording_started", updated)
+        except Exception as exc:
+            logger.exception("Recording setup failed for call %s", current.call_id)
+            message = exc.recording_message if isinstance(exc, AsteriskError) else "Recording start could not be confirmed. Check ARI connectivity, recording storage and format modules; reconciliation will check for saved audio."
+            # A fast RecordingFinished event may already have won this race.
+            updated = self.store.mark_recording_failed(current.call_id, message)
+            if updated and updated.recording_status == "failed":
+                self.notify_crm("call.recording_failed", updated)
+            return
+        # Notification/announcement errors must not label a successful recorder
+        # as failed. Keep these separate from the ARI recording-start operation.
+        try:
+            self.notify_crm("call.recording_started", self.store.get(current.call_id))
             if recording["announcement"] and recording["announcement_media"]:
                 try:
                     self.asterisk.play_bridge_media(bridge_id, recording["announcement_media"])
                 except Exception:
-                    self.notify_crm("call.recording_announcement_failed", updated)
+                    self.notify_crm("call.recording_announcement_failed", self.store.get(current.call_id))
         except Exception:
-            logger.exception("Recording setup failed for call %s", current.call_id)
-            updated = self.store.update(current.call_id, recording_status="failed")
-            self.notify_crm("call.recording_failed", updated)
+            logger.exception("Recording notification failed for call %s; recorder state unchanged", current.call_id)
 
     def _finalize(self, call_id: str, reason: str, keep: str = "") -> None:
         with self._finalize_lock:
@@ -1057,7 +1173,7 @@ class TelephonyService:
             self._finalizing.add(call_id)
         try:
             call = self.store.get(call_id)
-            if not call or call.status == "completed":
+            if not call or call.status == "completed" or call.ended_at is not None:
                 return
             ended = iso_now()
             # Publish the transition before hangup/stop can emit a finish event.
@@ -1081,7 +1197,10 @@ class TelephonyService:
             if call.bridge_id:
                 self.asterisk.destroy_bridge(call.bridge_id)
             terminal_status = "failed" if call.status == "failed" else ("completed" if call.answered else "failed")
-            updated = self.store.update(call_id, status=terminal_status, ended_at=ended, duration_seconds=duration)
+            updated = self.store.finish_once(call_id, status=terminal_status, ended_at=ended, duration_seconds=duration)
+            if updated is None:
+                # Another worker/event already published this call's ending.
+                return
             if terminal_status == "completed":
                 self.notify_crm("call.completed", updated, {"reason": reason})
             else:
@@ -1132,9 +1251,14 @@ class TelephonyService:
             name = str(recording.get("name") or "")
             call = self.store.find_by_recording(name) if name else None
             if call:
-                changes: dict[str, Any] = {
-                    "recording_status": "finalized" if event_type == "RecordingFinished" else "failed"
-                }
+                if call.recording_status == "deleted":
+                    return
+                if event_type == "RecordingFailed":
+                    updated = self.store.mark_recording_failed(call.call_id, "Asterisk reported a recording failure. Check recording storage, format modules and Asterisk logs for this call ID.")
+                    if updated and updated.recording_status == "failed":
+                        self.notify_crm("call.recording_failed", updated)
+                    return
+                changes: dict[str, Any] = {"recording_status": "finalized", "recording_error": None}
                 if recording.get("format") and not call.recording_format:
                     changes["recording_format"] = str(recording["format"])
                 if event_type == "RecordingFinished":
@@ -1149,6 +1273,14 @@ class TelephonyService:
                 self.notify_crm(f"call.recording_{'finished' if event_type == 'RecordingFinished' else 'failed'}", updated)
             return
 
+        if event_type in {"PlaybackFinished", "PlaybackFailed"}:
+            playback_id = str((event.get("playback") or {}).get("id") or "")
+            for session in list(self._ivr_sessions_map().values()):
+                if playback_id and playback_id == session.get("playback_id"):
+                    session["deadline"] = time.monotonic() + session["input_timeout"]
+                    session["playback_id"] = ""
+            return
+
         channel = event.get("channel") or {}
         channel_id = channel.get("id")
         if not channel_id:
@@ -1161,7 +1293,11 @@ class TelephonyService:
         call = self._call_for_channel(channel_id)
         if not call and event_type == "StasisStart":
             args = event.get("args") or []
-            if len(args) >= 3 and args[0] == "inbound":
+            if len(args) >= 3 and args[0] == "phone_outbound":
+                self.start_phone_outbound(channel, str(args[1]), str(args[2]))
+            elif len(args) >= 3 and args[0] == "internal":
+                self.start_internal(channel, str(args[1]), str(args[2]))
+            elif len(args) >= 3 and args[0] == "inbound":
                 self.start_inbound(channel, str(args[1]), str(args[2]))
             return
         if not call:
@@ -1173,9 +1309,13 @@ class TelephonyService:
                 if current and current.status == "initiated":
                     updated = self.store.update(call.call_id, status="ringing")
                     self.notify_crm("call.employee_ringing", updated)
-            return
+            # ARI originate can enter Stasis already answered. Its earlier
+            # ChannelStateChange may have occurred before this application owned
+            # the channel, so StasisStart(Up) must run the answer path too.
+            if str(channel.get("state", "")).lower() != "up":
+                return
 
-        if event_type == "ChannelStateChange":
+        if event_type in {"ChannelStateChange", "StasisStart"}:
             if str(channel.get("state", "")).lower() != "up":
                 return
             current = self.store.get(call.call_id)
@@ -1187,8 +1327,14 @@ class TelephonyService:
                 # building a bridge to a far side that is long gone.
                 self._hangup_quietly(str(channel_id))
                 return
+            if current.answered and current.bridge_id:
+                # StasisStart and StateChange can both report the same answer.
+                # Never originate/bridge/record twice or swap the winning leg.
+                if channel_id not in {current.employee_channel_id, current.customer_channel_id}:
+                    self._hangup_quietly(str(channel_id))
+                return
             employee_legs = [leg for leg, _ in self._leg_pairs(current)]
-            if current.direction == "inbound" and channel_id in employee_legs:
+            if current.direction in {"inbound", "internal"} and channel_id in employee_legs:
                 answered_extension = next((ext for leg, ext in self._leg_pairs(current) if leg == channel_id), current.extension)
                 others = [leg for leg in employee_legs if leg != channel_id]
                 updated = self.store.update(
@@ -1260,16 +1406,16 @@ class TelephonyService:
                     self._leg_index.pop(str(channel_id), None)
                     return
                 self._leg_index.pop(str(channel_id), None)
-                if employee_leg and call.direction == "inbound" and call.customer_channel_id:
+                if employee_leg and call.direction in {"inbound", "internal"} and call.customer_channel_id:
                     # Nobody picked up. A journey that ends in voicemail keeps
                     # the caller; one that ends in a forward number rings it
                     # with the caller still waiting; the default flow simply
                     # ends the call.
-                    plan = self.settings_store.inbound_plan(call.caller_id_number or "", call.extension) if self.settings_store else {}
-                    if (plan.get("kind") == "ivr" or call.status == "ringing_fallback") and self.settings_store:
-                        row = self.settings_store.extension_row(call.extension)
-                        plan = self.settings_store.apply_desk_handling(plan, [call.extension], call.caller_id_number or "", row.get("owner_user_id") if row else None)
-                    self._inbound_no_answer(call, plan)
+                    plan = self._saved_inbound_plan(call)
+                    if plan.get("ring_stages"):
+                        self._ring_inbound_stage(call, plan)
+                    else:
+                        self._inbound_no_answer(call, plan)
                     return
                 for leg in legs:
                     self._leg_index.pop(leg, None)
@@ -1297,12 +1443,13 @@ class TelephonyService:
             except Exception:
                 continue
             if stored:
-                updated = self.store.update(
-                    call.call_id, recording_status="finalized",
+                updated = self.store.reconcile_recording(
+                    call.call_id,
                     recording_format=stored.get("format") or call.recording_format,
                     recording_path=stored.get("filename") or call.recording_path,
                 )
-                self.notify_crm("call.recording_finished", updated, {"reason": "reconciled"})
+                if updated:
+                    self.notify_crm("call.recording_finished", updated, {"reason": "reconciled"})
 
     def recover_incomplete_calls(self) -> None:
         """Reconcile persisted calls with channels that survived an ARI worker restart."""

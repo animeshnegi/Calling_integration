@@ -39,7 +39,6 @@
 
       <p class="nav-group">Telephony</p>
       <button class="nav-item" data-page="numbers"><span class="glyph">☎</span>Numbers</button>
-      <button class="nav-item" data-page="sipaccounts"><span class="glyph">◈</span>Devices &amp; SIP</button>
       <button class="nav-item" data-page="extensions"><span class="glyph">⌁</span>Extensions</button>
       <button class="nav-item" data-page="routing"><span class="glyph">⌘</span>Call Routing</button>
       <button class="nav-item" data-page="calls"><span class="glyph">◷</span>Calls</button>
@@ -185,6 +184,11 @@
               <button class="btn primary sm" data-open="extension">＋ Add extension</button></div></div>
           <div class="panel-body flush"><div id="extension-list" class="rows"></div></div>
         </article>
+        <article class="panel" data-admin-only>
+          <div class="panel-head"><div><h2>Additional SIP accounts</h2><p>Optional separately assigned SIP services; extension credentials are available above.</p></div>
+            <div class="head-tools"><button class="btn primary sm" data-open="sipaccount">＋ Assign SIP service</button><span class="count" id="sip-count">0 accounts</span></div></div>
+          <div class="panel-body flush"><div id="sip-account-list" class="cards"></div></div>
+        </article>
       </section>
 
       <!-- ============================================================= NUMBERS -->
@@ -199,25 +203,6 @@
         <article class="panel">
           <div class="panel-head"><div><h2>Phone numbers &amp; DIDs</h2><p>Assignment, status and outbound caller ID</p></div><span class="count" id="number-count">0 numbers</span></div>
           <div class="panel-body flush"><div id="number-list" class="rows"></div></div>
-        </article>
-      </section>
-
-      <!-- ==================================================== DEVICES & SIP -->
-      <section class="page" id="page-sipaccounts">
-        <div class="customer-number-context scope-bar" data-scope="number"><label class="scope-field" data-admin-only><span>Customer</span><select class="scope-customer-select" aria-label="Customer"></select></label><label class="scope-field"><span>Phone number</span><select class="customer-number-select" aria-label="Phone number"></select></label></div>
-        <article class="panel">
-          <div class="panel-head"><div><h2 id="device-extension-title">Extension credentials</h2><p id="device-extension-sub">Each extension registers with the username and password below. Share them only with the person using that device.</p></div>
-            <div class="head-tools"><div class="search" data-admin-only><span>⌕</span><input id="sip-search" placeholder="Search device, extension or number"></div>
-              <span class="count" id="extension-credential-count">0 extensions</span></div></div>
-          <div class="panel-body flush"><div id="extension-credential-list" class="rows"></div></div>
-        </article>
-        <!-- The platform's own device boxes are a list for whoever runs the
-             platform. A customer reads their extensions, and each of those
-             already carries its credentials, its registration and its number. -->
-        <article class="panel" data-admin-only>
-          <div class="panel-head"><div><h2>Devices &amp; SIP accounts</h2><p>Ownership, registration, number and extension mapping</p></div>
-            <div class="head-tools"><button class="btn primary sm" data-open="sipaccount">＋ Assign SIP service</button><span class="count" id="sip-count">0 accounts</span></div></div>
-          <div class="panel-body flush"><div id="sip-account-list" class="cards"></div></div>
         </article>
       </section>
 
@@ -297,6 +282,7 @@
           <button class="btn ghost sm" id="refresh-recordings">Refresh</button>
           <a class="btn ghost sm" href="/admin/api/calls/export.csv?recordings=true" download>Export CSV</a>
         </div>
+        <p id="recording-policy-hint" class="notice" role="status"></p>
         <article class="panel">
           <div class="panel-head"><div><h2>Recordings by extension</h2><p>Secure playback grouped by employee extension</p></div><span class="count" id="recording-count">0 recordings</span></div>
           <div class="panel-body flush"><div id="recording-list" class="rows"></div><div class="pager" id="recording-pager"></div></div>
@@ -305,7 +291,7 @@
 
       <!-- =========================================================== VOICEMAIL -->
       <section class="page" id="page-voicemails">
-        <div class="customer-number-context scope-bar" data-scope="number" data-scope-all><label class="scope-field" data-admin-only><span>Customer</span><select class="scope-customer-select" aria-label="Customer"></select></label><label class="scope-field"><span>Phone number</span><select class="customer-number-select" aria-label="Phone number"></select></label></div>
+        <div class="customer-number-context scope-bar" data-scope="number" data-scope-all><label class="scope-field" data-admin-only><span>Customer</span><select class="scope-customer-select" aria-label="Customer"></select></label><label class="scope-field"><span>Phone number</span><select class="customer-number-select" aria-label="Phone number"></select></label><button type="button" class="btn primary sm" id="open-greeting-modal">Add custom voicemail</button></div>
         <div class="toolbar">
           <div class="search" data-admin-only><span>⌕</span><input id="voicemail-search" placeholder="Search caller or mailbox"></div>
           <select id="voicemail-extension"><option value="">All mailboxes</option></select>
@@ -313,6 +299,7 @@
           <span class="spacer"></span>
           <button class="btn ghost sm" id="refresh-voicemails">Refresh</button>
         </div>
+
         <article class="panel">
           <div class="panel-head"><div><h2>Voicemail</h2><p>Listen to messages, mark them read, or delete them</p></div><span class="count" id="voicemail-count">0 messages</span></div>
           <div class="panel-body flush"><div id="voicemail-list" class="rows"></div></div>
@@ -549,6 +536,27 @@
 </aside>
 
 <!-- ================================================================== MODAL -->
+<div class="modal" id="greeting-modal" role="dialog" aria-modal="true" aria-labelledby="greeting-modal-title" aria-hidden="true">
+  <div class="modal-card">
+    <header class="modal-head">
+      <div><h2 id="greeting-modal-title">Personal voicemail greeting</h2><p>Select a phone number and extension, then upload a custom greeting.</p></div>
+      <button type="button" class="icon-btn" id="greeting-modal-close" aria-label="Close greeting settings">✕</button>
+    </header>
+    <div class="modal-body">
+      <label class="field">Phone number<select id="greeting-number"><option value="">Select a phone number</option></select></label>
+      <label class="field">Extension<select id="greeting-extension" disabled><option value="">Select a phone number first</option></select></label>
+      <p id="greeting-status" role="status">Select a phone number and extension to manage the greeting.</p>
+      <audio id="greeting-preview" controls hidden aria-label="Personal greeting preview"></audio>
+      <label class="field">Greeting audio file<input id="greeting-upload" type="file" accept="audio/*" aria-describedby="greeting-upload-help" disabled><small id="greeting-upload-help">Select an audio file supported by your browser. Duration: 0.1–120 seconds. Maximum file size: 20 MB. Audio is automatically converted to the required voicemail format before upload.</small></label>
+      <div class="tools"><button type="button" class="btn primary" id="greeting-save" disabled>Upload greeting</button> <button type="button" class="btn ghost" id="greeting-reset" disabled>Restore default greeting</button></div>
+      <p class="muted">The greeting applies to the selected extension. Changes take effect for subsequent calls. Voicemail must be enabled in the extension’s call-handling settings. Existing messages and the mailbox PIN are not affected.</p>
+      <details><summary>Alternative recording method</summary><p class="muted">Dial <b>*97</b> from the selected extension, enter the mailbox PIN, and follow the mailbox options to record a greeting. If no custom greeting is configured, the default greeting is used.</p></details>
+      <details><summary>Upload troubleshooting</summary><p class="muted">An HTTP 413 response indicates that the upload exceeds a server request limit. Ask your administrator to deploy the latest application and configure the website’s reverse proxy to accept uploads of at least 3 MB (nginx/OpenResty: <code>client_max_body_size 3m;</code>), then validate and reload the proxy. Converted greeting uploads are approximately 2 MB or less; this differs from the 20 MB source-file limit.</p></details>
+    </div>
+    <footer class="modal-foot"><button type="button" class="btn ghost" id="greeting-modal-done">Done</button></footer>
+  </div>
+</div>
+
 <div class="modal" id="modal" aria-hidden="true">
   <div class="modal-card" id="modal-card">
     <header class="modal-head">
