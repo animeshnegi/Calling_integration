@@ -205,3 +205,12 @@ independent controls. Routing destination choices and departments are paginated;
 the flow editor itself is not split across pages.
 
 Frontend control regression check: `node tests/js/pagination.cjs`.
+
+### Ringback for direct phone/browser calls
+
+Tracked internal and external outbound routes send `Ringing()` (SIP 180) before
+entering Stasis. This prompts the calling handset/browser to generate ringback
+while ARI originates the far leg; it does not answer or begin recording early.
+Deploy the application image and apply dialplan configuration sync to activate
+this change. Verify audible ringback, answer, and hangup on a live browser and
+physical phone; unit tests validate generated signaling, not live SIP/RTP audio.

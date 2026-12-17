@@ -892,6 +892,7 @@ class TelephonyConfigSync:
                 # Authenticated extension identities are server-set endpoint
                 # variables, never the caller-supplied SIP caller ID.
                 ' same => n,GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacy)',
+                " same => n,Ringing()",
                 f" same => n,Stasis(engineerip,internal,{key},${{ENGINEERIP_EXTENSION}})",
                 " same => n,Hangup()",
                 " same => n(legacy),NoOp(Unbound legacy device direct dial)",
@@ -995,6 +996,7 @@ class TelephonyConfigSync:
                 f"exten => {pattern},1,NoOp(Outbound ${{EXTEN}} from endpoint ${{CHANNEL(endpoint)}})",
                 ' same => n,GotoIf($["${OUTBOUND_TRUNK}"=""]?blocked)',
                 ' same => n,GotoIf($["${ENGINEERIP_EXTENSION}"=""]?legacyout)',
+                " same => n,Ringing()",
                 " same => n,Stasis(engineerip,phone_outbound,${EXTEN},${ENGINEERIP_EXTENSION})",
                 " same => n,Hangup()",
                 " same => n(legacyout),Set(CALLERID(num)=${OUTBOUND_CID})",

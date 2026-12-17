@@ -15,3 +15,16 @@ def test_extensions_and_explicit_international_numbers_unchanged(value):
 
 def test_no_implicit_us_prefix_for_other_countries():
     assert normalize_dial_number('8004444444', '+919876543210') == '8004444444'
+
+
+def test_tracked_phone_routes_signal_ringing_before_entering_ari(tmp_path):
+    from app.admin import SettingsStore
+    from app.telephony_config import TelephonyConfigSync
+    store = SettingsStore(str(tmp_path / 'settings.db'), 'a' * 40)
+    store.save_extension({'extension': '101', 'sip_password': 'secret', 'active': True})
+    dialplan = TelephonyConfigSync(store, None, str(tmp_path / 'pjsip.conf')).render_dialplan()
+    for line in dialplan.splitlines():
+        if 'Stasis(engineerip,internal,' in line or 'Stasis(engineerip,phone_outbound,' in line:
+            assert ' same => n,Ringing()\n' + line in dialplan
+    assert 'Stasis(engineerip,internal,' in dialplan
+    assert 'Stasis(engineerip,phone_outbound,' in dialplan

@@ -1633,13 +1633,13 @@ async function loadRecordings() {
       <div class="acc-item open recording-group">
         <div class="acc-head">
           <span class="row-icon">◉</span>
-          <div><h3 class="recording-group-title">Extension ${esc(ext)} · ${esc(extensionName(ext))}</h3>
-            <p class="recording-group-summary">${items.length} recording${items.length === 1 ? '' : 's'}</p></div>
+          <div><h3 class="recording-group-title">Extension ${esc(extensionDigitsOf(ext))} · ${esc(extensionName(ext))}</h3>
+            <p class="recording-group-summary">${esc(extensionNumberOf(ext) || '')} · ${items.length} recording${items.length === 1 ? '' : 's'}</p></div>
           <span class="chev">›</span>
         </div>
         <div class="acc-body recording-group-body">${items.map(x => `
           <div class="row rec-row recording-card">
-            <div class="recording-identity"><span class="number-eyebrow">${esc(x.direction || 'Call')} call</span><h3>${esc(x.phone)}</h3><p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
+            <div class="recording-identity"><span class="number-eyebrow">${esc(x.direction || 'Call')} call</span><h3>${esc(x.direction === 'internal' ? `Extension ${extensionDigitsOf(x.phone)}` : x.phone)}</h3><p>${esc(fmtDate(x.started_at))} · ${fmtDuration(x.duration_seconds)}</p></div>
             <div class="recording-status">${statusPill(x.recording_status, `rec-${x.call_id}`)}<span class="cell-sub">Call ${esc(x.call_id)}</span></div>
             <div class="recording-playback">
               ${waveform()}

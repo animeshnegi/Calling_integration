@@ -2223,3 +2223,20 @@ label.field{margin-bottom:11px}
 .recording-playback .wave{display:none}
 .recording-error{color:var(--bad);font-size:12px;line-height:1.7;flex:1 1 260px;overflow-wrap:anywhere}
 @media(max-width:700px){#extension-list{padding:8px 10px}#extension-list .extension-card{grid-template-columns:44px minmax(0,1fr);padding:18px 14px;gap:14px}#extension-list .extension-card>.row-icon{width:42px;height:42px}#extension-list .extension-tags,#extension-list .extension-actions{grid-column:1/-1}#recording-list{padding:8px}#recording-list .recording-card{grid-template-columns:minmax(0,1fr);gap:14px}#recording-list .recording-status{justify-self:start;text-align:left}#recording-list .recording-playback{padding:12px}#recording-list .acc-head{padding:16px}#recording-list .recording-group-body{padding:0 12px 12px}}
+
+/* Compact recordings: tinted extension headers, neutral individual records. */
+#recording-list .recording-group{margin-bottom:12px;background:transparent}
+#recording-list .recording-group>.acc-head{padding:13px 16px;background:color-mix(in srgb,var(--acc-1) 12%,transparent);border-bottom:1px solid var(--line)}
+#recording-list .recording-group-title{font-size:14px;font-weight:650}
+#recording-list .recording-group-summary{margin-top:3px;font-size:11px}
+#recording-list .recording-group-body{padding:0 14px 4px}
+#recording-list .recording-card{padding:12px 2px;gap:8px 16px;grid-template-columns:minmax(160px,1fr) minmax(180px,1fr)}
+#recording-list .recording-card+.recording-card{border-top:1px solid var(--line-strong)}
+#recording-list .recording-identity .number-eyebrow{font-size:9px;margin-bottom:3px}
+#recording-list .recording-identity h3{font-size:17px}
+#recording-list .recording-identity p{margin-top:3px;font-size:12px}
+#recording-list .recording-status .cell-sub{font-size:10px;margin-top:4px}
+#recording-list .recording-playback{padding:0;border:0;border-radius:0;gap:8px}
+#recording-list .recording-playback audio{height:34px;flex:1 1 220px}
+#recording-list .recording-playback .btn{padding:6px 10px}
+@media(max-width:640px){#recording-list .recording-card{grid-template-columns:minmax(0,1fr)}#recording-list .recording-status{justify-self:start;text-align:left}}
