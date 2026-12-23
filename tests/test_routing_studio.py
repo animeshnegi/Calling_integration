@@ -361,7 +361,7 @@ def test_all_unanswered_desks_use_first_desks_mailbox(studio):
 
 def test_business_hours_gate_even_when_tile_follows_ring(studio, monkeypatch):
     from datetime import datetime
-    import app.admin as admin
+    import app.settings_routing as admin  # `datetime.now()` is called from settings_routing
     class ClosedClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -381,7 +381,7 @@ def test_business_hours_gate_even_when_tile_follows_ring(studio, monkeypatch):
 
 def test_overnight_business_hours_use_opening_weekday(studio, monkeypatch):
     from datetime import datetime
-    import app.admin as admin
+    import app.settings_routing as admin  # `datetime.now()` is called from settings_routing
     class OvernightClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -463,7 +463,7 @@ def test_ivr_selected_forward_policy_does_not_inherit_number_voicemail(studio):
 
 def test_after_hours_forward_uses_configured_forward_timer(studio, monkeypatch):
     from datetime import datetime
-    import app.admin as admin
+    import app.settings_routing as admin  # `datetime.now()` is called from settings_routing
     class ClosedClock(datetime):
         @classmethod
         def now(cls, tz=None):

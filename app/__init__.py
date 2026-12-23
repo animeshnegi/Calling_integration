@@ -2,7 +2,7 @@ from flask import Flask
 
 from . import idempotency  # register shared schema before initialization
 from .rate_limits import RateLimiter
-from .admin import register_admin
+from .admin_routes import register_admin
 from .ami import AsteriskAMI
 from .asterisk_client import AsteriskClient
 from .config import Config

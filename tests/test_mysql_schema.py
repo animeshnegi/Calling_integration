@@ -16,7 +16,8 @@ from contextlib import contextmanager
 from sqlalchemy import BigInteger, String
 from sqlalchemy.types import VARCHAR
 
-import app.admin as admin
+# `inspect` is used by the schema code in settings_core; patch it there.
+import app.settings_core as admin
 from app.admin import SettingsStore
 from app.database import metadata, reconcile_statements
 

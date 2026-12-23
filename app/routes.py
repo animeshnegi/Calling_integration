@@ -7,7 +7,7 @@ from typing import Any, Callable
 
 from flask import Response, g, jsonify, redirect, request, send_file, send_from_directory, stream_with_context
 
-from .admin import extension_digits, extension_mailbox, extension_scope
+from .admin_helpers import extension_digits, extension_mailbox, extension_scope
 from .config import Config
 from .voicemail import mailbox_name
 

@@ -17,7 +17,7 @@ import requests
 from .dialing import normalize_dial_number
 from . import webhook_transport
 
-from .admin import (
+from .admin_helpers import (
     browser_username, endpoint_name as extension_endpoint, extension_digits, extension_key, extension_mailbox,
     extension_scope,
 )
