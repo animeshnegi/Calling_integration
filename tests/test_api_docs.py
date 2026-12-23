@@ -67,12 +67,15 @@ def _emitted_events() -> set[str]:
         if "notify_crm(f\"call.recording_{'finished'" in text:
             # The recording lifecycle is one f-string that yields finished or failed.
             names |= {"call.recording_finished", "call.recording_failed"}
+    # SMS events are enqueued by the SMS service, not notify_crm.
+    sms_text = (ROOT / "app" / "sms_service.py").read_text(encoding="utf-8")
+    names |= set(re.findall(r'enqueue_webhook\([^)]*"(sms\.[a-z_]+)"', sms_text))
     return names
 
 
 def test_documented_events_are_exactly_the_events_the_server_sends():
     section = DOC[DOC.index('<section id="events">'):DOC.index('<section id="devices">')]
-    documented = set(re.findall(r"call\.[a-z_]+", section))
+    documented = set(re.findall(r"(?:call|sms)\.[a-z_]+", section))
     emitted = _emitted_events()
     assert documented == emitted, {
         "documented_only": sorted(documented - emitted), "missing_from_docs": sorted(emitted - documented),

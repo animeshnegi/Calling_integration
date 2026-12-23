@@ -244,7 +244,50 @@ async function loadRecents(){
   }
   renderRecents(rows)
 }
-function nav(viewId){doc.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));$(viewId).classList.add("active");doc.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active",n.dataset.view===viewId));if(viewId==="recents-view")loadRecents()}
+function apiHeaders(s){return s&&s.apiToken?{Authorization:"Bearer "+s.apiToken}:null}
+async function loadSmsNumbers(){
+  const s=settings(),headers=apiHeaders(s);if(!headers)return;
+  try{const r=await fetch("/api/v1/numbers",{headers});
+    if(r.ok){const d=await r.json();const sel=$("sms-from");const keep=sel.value;
+      sel.innerHTML='<option value="">Select a number</option>'+(d.numbers||[]).filter(n=>n.active).map(n=>'<option value="'+escapeHtml(n.number)+'">'+escapeHtml(n.number)+(n.name?" — "+escapeHtml(n.name):"")+'</option>').join("");
+      if(keep)sel.value=keep}
+  }catch{}
+}
+function renderMessages(rows){
+  const box=$("sms-list");box.innerHTML="";
+  $("sms-empty").style.display=rows.length?"none":"";
+  rows.forEach(m=>{
+    const inbound=m.direction==="inbound";
+    const el=doc.createElement("div");el.className="list-item";
+    el.innerHTML='<div class="avatar">'+(inbound?"↓":"↑")+'</div><div class="item-main"><strong>'+escapeHtml(inbound?m.from_number:m.to_number)+'</strong><small>'+escapeHtml(m.body||"")+'</small></div><div class="item-side"><small>'+escapeHtml(m.status||"")+'</small><small>'+formatTime(m.created_at?Date.parse(m.created_at):Date.now())+'</small></div>';
+    box.appendChild(el)
+  })
+}
+async function loadMessages(){
+  const s=settings(),headers=apiHeaders(s);
+  if(!headers){renderMessages([]);$("sms-feedback").textContent="Add an API token in settings to send and view messages.";return}
+  await loadSmsNumbers();
+  try{const r=await fetch("/api/v1/sms/messages?limit=50",{headers});
+    if(r.ok){const d=await r.json();renderMessages(d.messages||[]);return}
+    $("sms-feedback").textContent=r.status===503?"SMS is not enabled by your administrator.":"Could not load messages (HTTP "+r.status+").";
+  }catch{$("sms-feedback").textContent="Could not load messages. Check your connection."}
+  renderMessages([])
+}
+$("sms-compose").addEventListener("submit",async e=>{
+  e.preventDefault();
+  const s=settings(),headers=apiHeaders(s);
+  const from=$("sms-from").value,to=$("sms-to").value.trim(),body=$("sms-body").value.trim();
+  if(!headers){$("sms-feedback").textContent="Add an API token in settings to send messages.";return}
+  if(!from||!to||!body){$("sms-feedback").textContent="Choose a From number, enter a recipient and a message.";return}
+  $("sms-feedback").textContent="Sending…";
+  try{const r=await fetch("/api/v1/sms/send",{method:"POST",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({to,from,body})});
+    const d=await r.json().catch(()=>({}));
+    if(r.ok){$("sms-body").value="";$("sms-feedback").textContent="Message accepted by SignalWire. Delivery status updates here.";await loadMessages()}
+    else $("sms-feedback").textContent=d.error||("Send failed (HTTP "+r.status+").");
+  }catch{$("sms-feedback").textContent="Could not send. Check your connection."}
+});
+$("refresh-messages").onclick=loadMessages;
+function nav(viewId){doc.querySelectorAll(".view").forEach(v=>v.classList.remove("active"));$(viewId).classList.add("active");doc.querySelectorAll(".nav-item").forEach(n=>n.classList.toggle("active",n.dataset.view===viewId));if(viewId==="recents-view")loadRecents();if(viewId==="messages-view")loadMessages()}
 doc.querySelectorAll(".nav-item").forEach(b=>b.onclick=()=>nav(b.dataset.view));
 
 doc.querySelectorAll(".keypad button").forEach(b=>b.onclick=()=>{input.value+=b.dataset.key;showNumber()});
@@ -810,7 +853,7 @@ $("logout-btn").onclick=()=>{
 };
 $("refresh-recents").onclick=loadRecents;
 $("contacts-btn").onclick=()=>nav("contacts-view");
-$("new-message").onclick=()=>alert("Messaging provider integration can be enabled here.");
+$("sms-from").onchange=()=>{$("sms-to").focus()};
 $("add-contact").onclick=()=>{
   const name=prompt("Contact name"),phone=prompt("Phone number");if(!name||!phone)return;
   const rows=JSON.parse(localStorage.getItem(contactsKey)||"[]");rows.push({name,phone});localStorage.setItem(contactsKey,JSON.stringify(rows));renderContacts()

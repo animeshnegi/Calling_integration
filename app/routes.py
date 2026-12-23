@@ -9,6 +9,7 @@ from flask import Response, g, jsonify, redirect, request, send_file, send_from_
 
 from .admin_helpers import extension_digits, extension_mailbox, extension_scope
 from .config import Config
+from . import signalwire_sms
 from .voicemail import mailbox_name
 
 E164_RE = re.compile(r"^\+[1-9]\d{7,14}$")
@@ -16,6 +17,7 @@ CALL_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 WINDOW_SECONDS = 60
 MAX_REQUESTS_PER_WINDOW = 120
 MAX_OUTBOUND_CALLS_PER_WINDOW = 30
+MAX_OUTBOUND_SMS_PER_WINDOW = 60
 
 
 def _client_key(scope: str = "api") -> str:
@@ -390,6 +392,52 @@ def register_routes(app, service):
             return True
         return mailbox_name(mailbox) in api_mailboxes()
 
+    def sms_ready():
+        """(sms_service, config) or None - SMS routes fail closed when disabled."""
+        sms = getattr(service, "sms_service", None)
+        if sms is None or not getattr(service, "settings_store", None):
+            return None, None
+        try:
+            config = service.settings_store.get_sms_config()
+        except Exception:
+            return None, None
+        return (sms, config) if config.get("enabled") else (None, None)
+
+    @app.get("/api/v1/sms/messages")
+    @require_token("sms:read")
+    def list_sms():
+        sms, _ = sms_ready()
+        if sms is None:
+            return jsonify({"error": "sms is not enabled"}), 503
+        try:
+            limit = min(100, max(1, int(request.args.get("limit", "50"))))
+        except ValueError:
+            return jsonify({"error": "invalid limit"}), 400
+        rows = service.settings_store.list_sms_messages(api_owner_id(), limit=limit)
+        return jsonify({"messages": rows, "limit": limit})
+
+    @app.post("/api/v1/sms/send")
+    @require_token("sms:write")
+    def send_sms_route():
+        if _rate_limited("sms", MAX_OUTBOUND_SMS_PER_WINDOW):
+            return jsonify({"error": "sms rate limit exceeded"}), 429
+        sms, _ = sms_ready()
+        if sms is None:
+            return jsonify({"error": "sms is not enabled"}), 503
+        data = request.get_json(silent=True) or {}
+        try:
+            payload = sms.send(
+                to=data.get("to"), from_number=data.get("from"),
+                body=data.get("body"), owner_user_id=api_owner_id(),
+            )
+        except (ValueError, RuntimeError, signalwire_sms.SignalWireSMSError) as exc:
+            return jsonify({"error": str(exc)}), 400 if isinstance(exc, ValueError) else 502
+        return jsonify({
+            "message": {"sid": payload.get("sid"), "status": payload.get("status"),
+                        "to": payload.get("to"), "from": payload.get("from"),
+                        "direction": payload.get("direction")},
+        }), 201
+
     @app.get("/api/v1/voicemail/mailboxes")
     @require_token("voicemail:read")
     def list_voicemail_mailboxes():
@@ -519,6 +567,49 @@ def register_routes(app, service):
         if not isinstance(event, dict):
             return jsonify({"error": "JSON object required"}), 400
         service.handle_ari_event(event)
+        return jsonify({"ok": True})
+
+    @app.post("/api/v1/webhooks/signalwire/sms")
+    def signalwire_sms_webhook():
+        """Inbound SMS from a number's cXML Application webhook.
+
+        Fail closed: verify the HMAC signature before recording anything.
+        Reply with an empty cXML <Response/> so SignalWire never re-sends.
+        """
+        store = getattr(service, "settings_store", None)
+        if store is None:
+            return Response("<Response/>", mimetype="text/xml")
+        config = store.get_sms_config(include_secrets=True)
+        signature = request.headers.get("X-SignalWire-Signature", "")
+        params = {key: value for key, value in request.form.items()}
+        if not signalwire_sms.validate_signature(config.get("signing_key", ""), signature,
+                                                 request.url, params):
+            return jsonify({"error": "invalid signature"}), 403
+        sms = getattr(service, "sms_service", None)
+        if sms is None:
+            return Response("<Response/>", mimetype="text/xml")
+        sms.record_inbound(
+            from_number=params.get("From", ""), to_number=params.get("To", ""),
+            body=params.get("Body", ""), provider_message_id=params.get("MessageSid"),
+        )
+        return Response("<Response/>", mimetype="text/xml")
+
+    @app.post("/api/v1/webhooks/signalwire/sms-status")
+    def signalwire_sms_status():
+        """Delivery status callback for an outbound message. Idempotent."""
+        store = getattr(service, "settings_store", None)
+        if store is None:
+            return jsonify({"error": "not available"}), 503
+        config = store.get_sms_config(include_secrets=True)
+        signature = request.headers.get("X-SignalWire-Signature", "")
+        params = {key: value for key, value in request.form.items()}
+        if not signalwire_sms.validate_signature(config.get("signing_key", ""), signature,
+                                                 request.url, params):
+            return jsonify({"error": "invalid signature"}), 403
+        sms = getattr(service, "sms_service", None)
+        if sms is not None:
+            sms.apply_status(params.get("MessageSid"), params.get("MessageStatus")
+                             or params.get("SmsStatus"), params.get("ErrorCode"))
         return jsonify({"ok": True})
 
     @app.get("/")

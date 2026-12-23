@@ -74,7 +74,7 @@ def test_the_softphone_surface_is_served(tmp_path: Path):
     assert worker.status_code == 200
     assert worker.headers["Service-Worker-Allowed"] == "/"
 
-    hold = client.get("/phone-hold.wav?v=13")
+    hold = client.get("/phone-hold.wav?v=14")
     assert hold.status_code == 200 and hold.mimetype == "audio/wav"
     assert hold.get_data().startswith(b"RIFF")
     assert hold.headers["X-Content-Type-Options"] == "nosniff"

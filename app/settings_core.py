@@ -136,6 +136,22 @@ class SettingsCoreMixin:
                     status TEXT NOT NULL DEFAULT 'pending', attempts INTEGER NOT NULL DEFAULT 0,
                     last_error TEXT, delivered_at TEXT, updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
+                CREATE TABLE IF NOT EXISTS sms_config (
+                    id INTEGER PRIMARY KEY CHECK(id=1), space TEXT NOT NULL DEFAULT '',
+                    project_id TEXT NOT NULL DEFAULT '', api_token_enc TEXT NOT NULL DEFAULT '',
+                    signing_key_enc TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE TABLE IF NOT EXISTS sms_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, provider_message_id TEXT,
+                    owner_user_id INTEGER, direction TEXT NOT NULL DEFAULT 'outbound',
+                    from_number TEXT NOT NULL DEFAULT '', to_number TEXT NOT NULL DEFAULT '',
+                    body TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'queued',
+                    error_code TEXT, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                );
+                CREATE INDEX IF NOT EXISTS idx_sms_messages_provider_id ON sms_messages(provider_message_id);
+                CREATE INDEX IF NOT EXISTS idx_sms_messages_owner_created ON sms_messages(owner_user_id, created_at);
             """)
             # Serialize SQLite column checks/additions across booting workers.
             db.execute("BEGIN IMMEDIATE")

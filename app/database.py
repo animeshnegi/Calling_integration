@@ -107,6 +107,20 @@ voicemail_deliveries = Table("voicemail_deliveries", metadata,
     Column("status", String(20), nullable=False, server_default="pending"), Column("attempts", Integer, nullable=False, server_default="0"),
     Column("transcription_status", String(20), nullable=False, server_default="disabled"),
     Column("last_error", Text), Column("delivered_at", DateTime), Column("updated_at", DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP")))
+sms_config = Table("sms_config", metadata, Column("id", Integer, primary_key=True),
+    Column("space", String(255), nullable=False, server_default=""), Column("project_id", String(128), nullable=False, server_default=""),
+    Column("api_token_enc", Text, nullable=False), Column("signing_key_enc", Text, nullable=False),
+    Column("enabled", Integer, nullable=False, server_default="0"),
+    Column("updated_at", DateTime, nullable=False, server_default=text("CURRENT_TIMESTAMP")))
+sms_messages = Table("sms_messages", metadata,
+    Column("id", BigInteger, primary_key=True, autoincrement=True),
+    Column("provider_message_id", String(128)), Column("owner_user_id", BigInteger),
+    Column("direction", String(20), nullable=False, server_default="outbound"),
+    Column("from_number", String(16), nullable=False, server_default=""), Column("to_number", String(16), nullable=False, server_default=""),
+    Column("body", Text, nullable=False), Column("status", String(30), nullable=False, server_default="queued"),
+    Column("error_code", String(80)), *_timestamps())
+Index("idx_sms_messages_provider_id", sms_messages.c.provider_message_id)
+Index("idx_sms_messages_owner_created", sms_messages.c.owner_user_id, sms_messages.c.created_at)
 billing_invoices = Table("billing_invoices", metadata,
     Column("id", BigInteger, primary_key=True, autoincrement=True), Column("user_id", BigInteger, nullable=False), Column("number", String(16), nullable=False),
     Column("period_start", String(10), nullable=False), Column("period_end", String(10), nullable=False), Column("amount_cents", Integer, nullable=False),

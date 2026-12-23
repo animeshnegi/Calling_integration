@@ -180,6 +180,47 @@ The complete list, with meanings, is in [`WEBHOOKS.md`](WEBHOOKS.md). The browse
 
 CRM handlers should treat `call_id` as the stable identifier and make webhook processing idempotent.
 
+## SMS
+
+SignalWire SMS is platform-level: an administrator configures one Space,
+Project ID, API token and signing key (console → **SMS**, stored encrypted).
+Customer API keys use the `sms:read` / `sms:write` scopes. Sending is only
+allowed from an active number the caller owns, and a recipient who has texted
+`STOP` to one of your numbers is refused. US 10DLC numbers need Campaign
+Registry brand/campaign registration before SignalWire will send.
+
+Send a text:
+
+```bash
+curl -X POST https://your-host/api/v1/sms/send \
+  -H "Authorization: Bearer <API_KEY>" -H 'Content-Type: application/json' \
+  -d '{"to": "+15551234567", "from": "+13025550123", "body": "Your appointment is tomorrow."}'
+```
+
+Returns `201` with the SignalWire `sid` and `queued` status. Final delivery
+state arrives asynchronously via SignalWire status callbacks and is shown in
+message history.
+
+List message history:
+
+```bash
+curl https://your-host/api/v1/sms/messages?limit=50 \
+  -H "Authorization: Bearer <API_KEY>"
+```
+
+Inbound texts are recorded and forwarded to the owning customer's signed CRM
+webhooks as `sms.received`:
+
+```json
+{"event": "sms.received", "from": "+15551234567", "to": "+13025550123",
+ "body": "Hello", "message_sid": "SM..."}
+```
+
+To receive texts, point each number's SignalWire application webhook at
+`POST /api/v1/webhooks/signalwire/sms` and the per-send status callback at
+`POST /api/v1/webhooks/signalwire/sms-status`. Both verify the
+`X-SignalWire-Signature` HMAC.
+
 ## Recordings
 
 List calls that have recording metadata:

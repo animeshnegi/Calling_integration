@@ -89,6 +89,7 @@ const pageMeta = {
   activity: ['Activity', 'Important platform and customer actions'],
   providers: ['Carrier Providers', 'Platform carrier connections — administrator only'],
   email: ['Email Delivery', 'Voicemail attachments and transcripts'],
+  sms: ['SMS', 'Send and review SignalWire text messages'],
   settings: ['Platform Settings', 'Global routing and recording policy'],
 };
 /* Pages a customer account must never open. Administrator-only resources are
@@ -3101,7 +3102,7 @@ const templates = {
     fields: `<label class="field">Name<input name="name" maxlength="80" placeholder="Production CRM" required value="${esc(item?.name || '')}"></label>
       <label class="field">Endpoint URL<input name="url" type="url" maxlength="1000" placeholder="https://crm.example.com/api/telephony/events" required value="${esc(item?.url || '')}"></label>
       <label class="field">Signing secret<input name="token" type="password" autocomplete="new-password" placeholder="${item ? 'Leave blank to keep existing' : 'Optional shared secret'}"><small>When set, each delivery is signed with an HMAC-SHA256 header so your service can verify authenticity.</small></label>
-      <label class="field">Events<select name="events" multiple size="8" required>${['*','call.started','call.ringing','call.employee_ringing','call.employee_answered','call.customer_dialing','call.answered','call.bridged','call.ivr_extension_selected','call.ivr_fallback','call.voicemail','call.forwarding','call.missed','call.recording_started','call.recording_finished','call.recording_failed','call.recording_announcement_failed','call.recording_deleted','call.completed','call.failed','call.disposition']
+      <label class="field">Events<select name="events" multiple size="8" required>${['*','sms.received','call.started','call.ringing','call.employee_ringing','call.employee_answered','call.customer_dialing','call.answered','call.bridged','call.ivr_extension_selected','call.ivr_fallback','call.voicemail','call.forwarding','call.missed','call.recording_started','call.recording_finished','call.recording_failed','call.recording_announcement_failed','call.recording_deleted','call.completed','call.failed','call.disposition']
         .map(ev => `<option value="${ev}" ${(item?.events || '*').split(',').includes(ev) ? 'selected' : ''}>${ev === '*' ? 'All call events' : ev}</option>`).join('')}</select>
         <small>Select only the events this integration needs.</small></label>
       <label class="check"><input name="active" type="checkbox" ${!item || item.active ? 'checked' : ''}> Endpoint is active</label>`,
@@ -4703,6 +4704,113 @@ async function emailAction(test) {
   await loadState();
 }
 wire('email-form', 'submit', event => { event.preventDefault(); emailAction(false); });
+
+/* ------------------------------------------------------------ 17b. SMS */
+let smsConfigDirty = false;
+let smsConfigBusy = false;
+
+function renderSmsConfig() {
+  const config = state.sms_config || {};
+  if (!smsConfigDirty && !smsConfigBusy) {
+    $('sms-enabled').checked = !!config.enabled;
+    $('sms-space').value = config.space || '';
+    $('sms-project').value = config.project_id || '';
+  }
+  $('sms-token-status').textContent = config.has_api_token ? 'API token configured — leave blank to keep it' : 'No API token configured';
+  $('sms-signing-status').textContent = config.has_signing_key ? 'Signing key configured — leave blank to keep it' : 'No signing key configured';
+  $('sms-token').placeholder = config.has_api_token ? 'Leave blank to keep existing' : 'Enter SignalWire API token';
+  $('sms-signing-key').placeholder = config.has_signing_key ? 'Leave blank to keep existing' : 'Enter SignalWire signing key';
+}
+
+function smsFromOptions() {
+  const owner = state.is_admin && $('sms-owner').value ? Number($('sms-owner').value) : null;
+  return (state.phone_numbers || []).filter(x => x.active && (owner === null || Number(x.owner_user_id) === owner));
+}
+
+function renderSmsSend() {
+  const options = smsFromOptions();
+  const current = $('sms-from').value;
+  $('sms-from').innerHTML = options.length
+    ? options.map(x => `<option value="${esc(x.number)}"${x.number === current ? ' selected' : ''}>${esc(x.number)}${x.name ? ` — ${esc(x.name)}` : ''}</option>`).join('')
+    : '<option value="">No active numbers</option>';
+  if (state.is_admin) {
+    const customers = activeCustomers();
+    const currentOwner = $('sms-owner').value;
+    $('sms-owner').innerHTML = customers.map(u => `<option value="${esc(u.id)}"${String(u.id) === String(currentOwner) ? ' selected' : ''}>${esc(u.name || u.username || u.email || `Customer ${u.id}`)}</option>`).join('');
+  }
+}
+
+function renderSmsHistory(rows) {
+  paint('sms-history', rows.length ? `
+    <table class="data"><thead><tr><th>Direction</th><th>From</th><th>To</th><th>Message</th><th>Status</th><th>Time</th></tr></thead>
+    <tbody>${rows.map(x => `<tr>
+      <td>${tag(x.direction, x.direction === 'inbound' ? 'info' : '')}</td>
+      <td>${esc(x.from_number)}</td><td>${esc(x.to_number)}</td>
+      <td>${esc(x.body)}</td><td>${esc(x.status)}${x.error_code ? `<span class="cell-sub">Error ${esc(x.error_code)}</span>` : ''}</td>
+      <td>${esc(fmtDate(x.created_at))}</td>
+    </tr>`).join('')}</tbody></table>` : empty('No messages yet', 'Sent and received texts will appear here.', '☏'));
+}
+
+async function loadSms() {
+  try {
+    if (state.is_admin) {
+      const result = await api('/admin/api/sms-config');
+      state.sms_config = result.sms_config || {};
+      renderSmsConfig();
+    }
+    renderSmsSend();
+    const params = new URLSearchParams({ limit: '50' });
+    if (state.is_admin && $('sms-owner').value) params.set('owner_user_id', $('sms-owner').value);
+    const result = await api(`/admin/api/sms/messages?${params}`);
+    renderSmsHistory(result.messages || []);
+  } catch (error) { notify(error.message, true); }
+}
+
+wire('sms-config-form', 'input', () => { smsConfigDirty = true; });
+wire('sms-config-form', 'change', () => { smsConfigDirty = true; });
+wire('sms-config-form', 'submit', async event => {
+  event.preventDefault();
+  if (smsConfigBusy || !$('sms-config-form').reportValidity()) return;
+  smsConfigBusy = true;
+  try {
+    const result = await api('/admin/api/sms-config', { method: 'POST', body: JSON.stringify({
+      enabled: $('sms-enabled').checked, space: val('sms-space'), project_id: val('sms-project'),
+      api_token: val('sms-token'), signing_key: val('sms-signing-key'),
+    }) });
+    $('sms-token').value = '';
+    $('sms-signing-key').value = '';
+    smsConfigDirty = false;
+    state.sms_config = result.sms_config || state.sms_config;
+    renderSmsConfig();
+    $('sms-config-feedback').textContent = 'SMS configuration saved. A blank secret keeps the saved value.';
+    notify('SMS configuration saved');
+  } catch (error) {
+    $('sms-config-feedback').textContent = error.message;
+    notify(error.message, true);
+  } finally { smsConfigBusy = false; }
+});
+
+wire('sms-owner', 'change', () => { renderSmsSend(); loadSms(); });
+wire('sms-send-form', 'submit', async event => {
+  event.preventDefault();
+  if (!$('sms-from').value || !$('sms-to').value.trim() || !$('sms-body').value.trim()) {
+    $('sms-send-feedback').textContent = 'Choose a From number, enter a recipient and a message.';
+    return;
+  }
+  $('sms-send-feedback').textContent = 'Sending…';
+  try {
+    const result = await api('/admin/api/sms/send', { method: 'POST', body: JSON.stringify({
+      from: $('sms-from').value, to: $('sms-to').value.trim(), body: $('sms-body').value.trim(),
+      ...(state.is_admin ? { owner_user_id: Number($('sms-owner').value) } : {}),
+    }) });
+    $('sms-send-feedback').textContent = `Message accepted by SignalWire (${result.sid || 'no SID'}). Delivery status will update when the callback arrives.`;
+    $('sms-body').value = '';
+    await loadSms();
+  } catch (error) {
+    $('sms-send-feedback').textContent = error.message;
+    notify(error.message, true);
+  }
+});
 wire('test-email', 'click', () => emailAction(true));
 wire('profile-recording-form', 'submit', async event => {
   event.preventDefault();
@@ -4820,6 +4928,4 @@ function installListPagination(id) {
 ['number-list', 'extension-list', 'sip-account-list', 'group-list', 'routing-workflow-options',
  'voicemail-list', 'subscription-list', 'invoice-list', 'notification-list', 'user-list',
  'platform-admin-list', 'api-key-list', 'webhook-list', 'webhook-delivery-list',
- 'email-delivery-list', 'request-list', 'activity-list', 'provider-list'].forEach(installListPagination);
-t', 'webhook-list', 'webhook-delivery-list',
  'email-delivery-list', 'request-list', 'activity-list', 'provider-list'].forEach(installListPagination);

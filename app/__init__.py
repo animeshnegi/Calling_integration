@@ -40,6 +40,8 @@ def create_app(config_class=Config, *, start_ari: bool = False, sync_config: boo
     app.extensions["telephony_config_sync"] = TelephonyConfigSync(settings_store, ami, config_class.ASTERISK_DYNAMIC_CONFIG_PATH)
     app.extensions["rate_limiter"] = RateLimiter(settings_store.database)
     service = TelephonyService(asterisk, config_class, settings_store=settings_store)
+    from .sms_service import SmsService
+    service.sms_service = SmsService(settings_store)
     app.extensions["telephony_service"] = service
     app.extensions["voicemail_store"] = VoicemailStore(config_class.VOICEMAIL_PATH, config_class.VOICEMAIL_CONTEXT)
     # An install that predates number-scoped extensions filed `101` under the

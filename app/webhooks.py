@@ -31,8 +31,8 @@ class WebhookStoreMixin:
         validate_url(url)
         events = str(data.get("events", "*")).strip() or "*"
         event_items = [item.strip() for item in events.split(",") if item.strip()]
-        if len(event_items) > 50 or any(not re.fullmatch(r"(?:\*|call\.[a-z_]+)", item) for item in event_items):
-            raise ValueError("Events must be * or comma-separated call event names")
+        if len(event_items) > 50 or any(not re.fullmatch(r"(?:\*|call\.[a-z_]+|sms\.[a-z_]+)", item) for item in event_items):
+            raise ValueError("Events must be * or comma-separated call/sms event names")
         events = ",".join(dict.fromkeys(event_items))
         token = str(data.get("token") or "")
         if len(token) > 1000 or any(char in token for char in "\r\n"):

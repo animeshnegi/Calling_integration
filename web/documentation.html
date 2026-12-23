@@ -301,8 +301,27 @@ curl -sS -X POST {{API_BASE}}/api/v1/calls \
     <p>Use the <code>message</code> and <code>mailbox</code> fields from the list in the paths above. Proxy audio through your backend so the key never reaches a browser.</p>
   </section>
 
+  <section id="sms">
+    <h2><span class="step">6</span>SMS</h2>
+    <p>
+      Text messaging runs on the platform's SignalWire account, configured by an administrator under <b>SMS</b> in the console.
+      Customer keys use the <code>sms:read</code> and <code>sms:write</code> scopes. A send is only accepted from an active number
+      you own, and a recipient who has texted <code>STOP</code> to one of your numbers is refused. Inbound texts are recorded and
+      forwarded to your signed webhook endpoints as <code>sms.received</code>.
+    </p>
+    <table>
+      <thead><tr><th>Endpoint</th><th>Purpose</th></tr></thead>
+      <tbody>
+        <tr><td><span class="pill post">POST</span> <code>/api/v1/sms/send</code></td><td>Send a text: <code>to</code>, <code>from</code> and <code>body</code> (E.164, up to 1,600 characters). Returns <code>201</code> with the SignalWire <code>sid</code> and <code>queued</code> status; final delivery state arrives via status callbacks.</td></tr>
+        <tr><td><span class="pill get">GET</span> <code>/api/v1/sms/messages</code></td><td>Your message history: <code>{\"messages\": [...], \"limit\"}</code>. Query: <code>limit</code> (1–100, default 50). Each message has <code>id</code>, <code>provider_message_id</code>, <code>direction</code>, <code>from_number</code>, <code>to_number</code>, <code>body</code>, <code>status</code> and timestamps.</td></tr>
+        <tr><td><span class="pill post">POST</span> <code>/api/v1/webhooks/signalwire/sms</code></td><td>SignalWire inbound-SMS webhook. Signature-verified with the platform signing key; records the text, forwards <code>sms.received</code> to your endpoints and answers an empty cXML <code>&lt;Response/&gt;</code>. Point each number's SignalWire application webhook here.</td></tr>
+        <tr><td><span class="pill post">POST</span> <code>/api/v1/webhooks/signalwire/sms-status</code></td><td>SignalWire delivery-status callback. Signature-verified and idempotent; updates the stored message status. Configure it as the per-send <code>StatusCallback</code>.</td></tr>
+      </tbody>
+    </table>
+  </section>
+
   <section id="webhooks">
-    <h2><span class="step">6</span>Webhooks &amp; signatures</h2>
+    <h2><span class="step">7</span>Webhooks &amp; signatures</h2>
     <p>
       Add an endpoint in <b>APIs &amp; Webhooks → Add endpoint</b>, or through the API. Each endpoint has a public-internet URL (HTTP or HTTPS; private destinations and redirects are rejected,
       without credentials in the address), the signing secret you choose, and the events it wants. Every delivery carries the
@@ -354,7 +373,7 @@ ok = hmac.compare_digest(expected, received)</pre>
   </section>
 
   <section id="events">
-    <h2><span class="step">7</span>Event reference</h2>
+    <h2><span class="step">8</span>Event reference</h2>
     <p>Subscribe to everything with <code>*</code>, or list the events you handle. Every payload has an <code>event</code> name and a
       <code>call</code> object with the call's <code>call_id</code>, <code>direction</code>, <code>extension</code>, <code>phone</code>,
       <code>caller_id_number</code>, <code>status</code>, timestamps, <code>duration_seconds</code>, <code>recording_status</code> and
@@ -380,6 +399,7 @@ ok = hmac.compare_digest(expected, received)</pre>
         <tr><td><code>call.completed</code></td><td>The call ended normally, or because you asked for a hangup. <code>reason</code> says which.</td></tr>
         <tr><td><code>call.failed</code></td><td>The call could not be completed. <code>reason</code> explains why.</td></tr>
         <tr><td><code>call.disposition</code></td><td>Your CRM outcome and notes were saved on the call.</td></tr>
+        <tr><td><code>sms.received</code></td><td>An inbound text arrived on one of your numbers. Carries <code>from</code>, <code>to</code>, <code>body</code> and <code>message_sid</code> instead of a <code>call</code> object.</td></tr>
       </tbody>
     </table>
     <p>Use <code>answered</code> for reach and connect reporting, and <code>duration_seconds</code> for talk time. Do not
@@ -387,7 +407,7 @@ ok = hmac.compare_digest(expected, received)</pre>
   </section>
 
   <section id="devices">
-    <h2><span class="step">8</span>Register a device (SIP)</h2>
+    <h2><span class="step">9</span>Register a device (SIP)</h2>
     <p>In <b>Devices &amp; SIP → Credentials</b> you will find the values below, in one table. Each value has its own
       <b>Copy</b> button and <b>Copy everything</b> puts the whole set on the clipboard for the phone.</p>
     <table>
@@ -410,7 +430,7 @@ ok = hmac.compare_digest(expected, received)</pre>
   </section>
 
   <section id="errors">
-    <h2><span class="step">9</span>Errors &amp; limits</h2>
+    <h2><span class="step">10</span>Errors &amp; limits</h2>
     <table>
       <thead><tr><th>Status</th><th>Meaning</th></tr></thead>
       <tbody>
@@ -432,7 +452,7 @@ ok = hmac.compare_digest(expected, received)</pre>
   </section>
 
   <section id="softphone">
-    <h2><span class="step">10</span>Softphone in the browser</h2>
+    <h2><span class="step">11</span>Softphone in the browser</h2>
     <div class="phone-cta">
       <span class="dial" aria-hidden="true">☎</span>
       <div>

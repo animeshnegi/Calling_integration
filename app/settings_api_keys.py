@@ -15,7 +15,7 @@ class SettingsApiKeysMixin:
 
     def create_api_key(self, name: str, scopes: str = "*", owner_user_id: int | None = None):
         name = self._validate_config_value(name, "API key name", 80)
-        allowed = {"*", "calls:read", "calls:write", "recordings:read", "voicemail:read", "voicemail:write", "config:read", "webhooks:manage"}
+        allowed = {"*", "calls:read", "calls:write", "recordings:read", "voicemail:read", "voicemail:write", "config:read", "webhooks:manage", "sms:read", "sms:write"}
         items = list(dict.fromkeys(item.strip() for item in str(scopes).split(",") if item.strip()))
         if not items or any(item not in allowed for item in items) or ("*" in items and len(items) != 1):
             raise ValueError("Invalid API key scopes")
@@ -30,7 +30,7 @@ class SettingsApiKeysMixin:
         rewritten: to change what a key can do, this edits the grant, and to stop
         it, the key is revoked."""
         name = self._validate_config_value(str(data.get("name", "")).strip(), "API key name", 80)
-        allowed = {"*", "calls:read", "calls:write", "recordings:read", "voicemail:read", "voicemail:write", "config:read", "webhooks:manage"}
+        allowed = {"*", "calls:read", "calls:write", "recordings:read", "voicemail:read", "voicemail:write", "config:read", "webhooks:manage", "sms:read", "sms:write"}
         items = list(dict.fromkeys(item.strip() for item in str(data.get("scopes", "*")).split(",") if item.strip()))
         if not items or any(item not in allowed for item in items) or ("*" in items and len(items) != 1):
             raise ValueError("Invalid API key scopes")

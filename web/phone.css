@@ -98,6 +98,13 @@ button{cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:tran
 #backspace-btn{grid-column:3;justify-self:end}
 .dial-tip{display:none;margin:4px 0 0;text-align:center;font-size:11px;color:var(--muted)}
 
+/* ---- sms compose ---------------------------------------------------------- */
+.sms-compose{display:grid;gap:10px;margin-bottom:16px}
+.sms-compose label{font-size:12px;font-weight:700;color:var(--muted);display:grid;gap:5px}
+.sms-compose input,.sms-compose select,.sms-compose textarea{font:inherit;font-weight:500;color:var(--ink);border:1px solid var(--line);border-radius:11px;padding:10px 12px;background:#fff;width:100%}
+.sms-compose textarea{resize:vertical}
+#sms-feedback{font-size:12px;color:var(--muted);min-height:16px;margin:0}
+
 /* ---- lists ------------------------------------------------------------------ */
 .view-title{display:flex;justify-content:space-between;align-items:center;padding:10px 0 16px}
 .eyebrow{font-size:10px;font-weight:850;letter-spacing:.15em;color:var(--accent)}

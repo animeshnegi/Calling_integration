@@ -116,6 +116,57 @@ def register_platform_routes(ctx):
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
 
+    @ctx.app.get("/admin/api/sms-config")
+    @ctx.admin_required
+    def admin_sms_config_get():
+        return jsonify({"sms_config": ctx.store.get_sms_config()})
+
+    @ctx.app.post("/admin/api/sms-config")
+    @ctx.admin_required
+    def admin_sms_config():
+        try:
+            ctx.store.save_sms_config(request.get_json(silent=True) or {})
+            return jsonify({"ok": True, "sms_config": ctx.store.get_sms_config()})
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+
+    @ctx.app.post("/admin/api/sms/send")
+    @ctx.login_required
+    def admin_sms_send():
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            return jsonify({"error": "JSON object required"}), 400
+        if session.get("admin_role") == "admin":
+            owner = int(data["owner_user_id"]) if str(data.get("owner_user_id", "")).isdigit() else None
+            if owner is None:
+                return jsonify({"error": "owner_user_id is required for admin sends"}), 400
+        else:
+            owner = int(session["admin_user_id"])
+        sms = getattr(current_app.extensions.get("telephony_service", None), "sms_service", None)
+        if sms is None:
+            return jsonify({"error": "sms is not available"}), 503
+        try:
+            payload = sms.send(to=data.get("to"), from_number=data.get("from"),
+                               body=data.get("body"), owner_user_id=owner)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        except RuntimeError as exc:
+            return jsonify({"error": str(exc)}), 502
+        return jsonify({"ok": True, "sid": payload.get("sid"), "status": payload.get("status")}), 201
+
+    @ctx.app.get("/admin/api/sms/messages")
+    @ctx.login_required
+    def admin_sms_messages():
+        if session.get("admin_role") == "admin":
+            owner = int(request.args.get("owner_user_id")) if str(request.args.get("owner_user_id", "")).isdigit() else None
+        else:
+            owner = int(session["admin_user_id"])
+        try:
+            limit = min(200, max(1, int(request.args.get("limit", "50"))))
+        except ValueError:
+            return jsonify({"error": "invalid limit"}), 400
+        return jsonify({"messages": ctx.store.list_sms_messages(owner, limit=limit), "limit": limit})
+
     @ctx.app.post("/admin/api/email-config/test")
     @ctx.admin_required
     def admin_email_test():

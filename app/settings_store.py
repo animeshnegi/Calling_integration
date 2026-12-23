@@ -22,7 +22,8 @@ from .settings_providers import SettingsProvidersMixin
 from .settings_api_keys import SettingsApiKeysMixin
 from .settings_email import SettingsEmailMixin
 from .settings_config import SettingsConfigMixin
+from .settings_sms import SettingsSmsMixin
 
 
-class SettingsStore(WebhookStoreMixin, SettingsCoreMixin, SettingsUsersMixin, SettingsExtensionIdentityMixin, SettingsExtensionsMixin, SettingsNumbersMixin, SettingsBillingMixin, SettingsSipAccountsMixin, SettingsRoutingMixin, SettingsFlowsMixin, SettingsProvidersMixin, SettingsApiKeysMixin, SettingsEmailMixin, SettingsConfigMixin):
+class SettingsStore(WebhookStoreMixin, SettingsCoreMixin, SettingsUsersMixin, SettingsExtensionIdentityMixin, SettingsExtensionsMixin, SettingsNumbersMixin, SettingsBillingMixin, SettingsSipAccountsMixin, SettingsRoutingMixin, SettingsFlowsMixin, SettingsProvidersMixin, SettingsApiKeysMixin, SettingsEmailMixin, SettingsConfigMixin, SettingsSmsMixin):
     """Database-backed settings, users, extensions, numbers and routing."""
