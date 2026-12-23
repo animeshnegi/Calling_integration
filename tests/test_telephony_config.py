@@ -47,6 +47,44 @@ def test_provider_allowlist_renders_identify(tmp_path: Path):
     assert "match=198.51.100.0/24" in text
 
 
+def test_provider_without_allowlist_identifies_by_server_hostname(tmp_path: Path):
+    """Registration-authenticated trunks (SignalWire) publish no signalling IPs.
+
+    The provider must save with an empty allowlist, and Asterisk must identify
+    inbound calls by the provider's own server hostname, which PJSIP resolves
+    when the config loads - the same shape SignalWire's own Asterisk guide
+    renders. A hostname entry in the allowlist is emitted verbatim too.
+    """
+    store = SettingsStore(str(tmp_path / "settings.db"), "a" * 40)
+    store.save_provider({
+        "name": "SignalWire", "server": "acme-113115cf718e.sip.signalwire.com", "port": 5060,
+        "username": "asterisk", "password": "password", "transport": "udp",
+        "codecs": "ulaw,alaw", "allowed_ips": "",
+    })
+    assert store.get_provider("SignalWire")["allowed_ips"] == ""
+    text = TelephonyConfigSync(store, DummyAMI(), str(tmp_path / "pjsip.dynamic.conf")).render_pjsip()
+    assert "match=acme-113115cf718e.sip.signalwire.com" in text
+
+    store.save_provider({
+        "name": "Hostnamed", "server": "sip.example.com", "port": 5060,
+        "username": "user", "password": "password", "transport": "udp",
+        "codecs": "ulaw,alaw", "allowed_ips": "sip.example.com",
+    })
+    text = TelephonyConfigSync(store, DummyAMI(), str(tmp_path / "pjsip.dynamic.conf")).render_pjsip()
+    assert "match=sip.example.com" in text
+
+
+def test_provider_allowlist_rejects_garbage_entries(tmp_path: Path):
+    store = SettingsStore(str(tmp_path / "settings.db"), "a" * 40)
+    for bad in ("not a host!", "999.999.1.1/32", "sip.example.com:5060", "-bad-.example.com"):
+        with pytest.raises(ValueError):
+            store.save_provider({
+                "name": "Bad", "server": "sip.example.com", "port": 5060,
+                "username": "user", "password": "password", "transport": "udp",
+                "codecs": "ulaw,alaw", "allowed_ips": bad,
+            })
+
+
 def test_phones_can_register_with_their_prefixed_sip_username(tmp_path: Path):
     """A phone signs in as e.g. AUHFZH_101 while the canonical endpoint is 101.
 

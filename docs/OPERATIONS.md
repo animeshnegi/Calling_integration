@@ -279,7 +279,7 @@ docker compose exec asterisk asterisk -rx 'pjsip show registrations'
 docker compose exec asterisk asterisk -rx 'pjsip show endpoints'
 ```
 
-Check all required `.env` values. Provider allowlists must contain real provider IP/CIDR ranges, not example addresses.
+Check all required `.env` values. Provider allowlists must contain real provider IP/CIDR ranges or hostnames, not example addresses. Registration-authenticated trunks (e.g. SignalWire) may leave the allowlist blank - inbound calls are then identified by the provider's server hostname.
 
 ### Calls connect but have no audio
 

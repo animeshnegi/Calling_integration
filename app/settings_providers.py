@@ -2,6 +2,16 @@
 from __future__ import annotations
 
 import ipaddress
+import re
+
+_HOSTNAME_RE = re.compile(
+    r"^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+)
+
+
+def _is_hostname(value: str) -> bool:
+    return bool(_HOSTNAME_RE.match(value or ""))
 
 
 
@@ -51,16 +61,26 @@ class SettingsProvidersMixin:
 
     @staticmethod
     def _validate_allowed_ips(value: str) -> str:
+        """Inbound identification for a provider: IP/CIDR entries and/or hostnames.
+
+        Empty is allowed. Some carriers (SignalWire, Twilio SIP, ...) publish no
+        fixed signalling IPs: Asterisk registers with username/password and
+        inbound calls are identified by the provider's own server hostname,
+        which PJSIP resolves when the config loads. An explicit entry is still
+        the stricter choice wherever the carrier publishes ranges.
+        """
         entries = [item.strip() for item in str(value or "").split(",") if item.strip()]
         if len(entries) > 64:
             raise ValueError("Too many provider IP/CIDR entries")
         normalized = []
         for item in entries:
             try:
-                network = ipaddress.ip_network(item, strict=False)
-            except ValueError as exc:
-                raise ValueError(f"Invalid provider IP/CIDR: {item}") from exc
-            normalized.append(str(network))
+                normalized.append(str(ipaddress.ip_network(item, strict=False)))
+            except ValueError:
+                if _is_hostname(item):
+                    normalized.append(item.lower())
+                else:
+                    raise ValueError(f"Invalid provider IP/CIDR or hostname: {item}") from None
         return ",".join(dict.fromkeys(normalized))
 
     def save_provider(self, data):
@@ -79,9 +99,9 @@ class SettingsProvidersMixin:
         if not 1 <= port <= 65535:
             raise ValueError("Provider port is invalid")
         codecs = str(data.get("codecs", "ulaw,alaw")).strip()[:120]
+        # May be empty: registration-authenticated trunks (e.g. SignalWire) are
+        # identified by their server hostname, rendered in telephony_config.
         allowed_ips = self._validate_allowed_ips(data.get("allowed_ips", ""))
-        if not allowed_ips:
-            raise ValueError("At least one provider IP/CIDR allowlist entry is required for inbound SIP")
         username = self._validate_config_value(data.get("username", ""), "provider username", 120)
         with self._connect() as db:
             existing = db.execute("SELECT password_enc FROM sip_providers WHERE name=?", (name,)).fetchone()

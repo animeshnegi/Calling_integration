@@ -37,7 +37,7 @@ Asterisk is the telephony engine. The Flask service provides the CRM-facing API.
 - Deterministic channel IDs are persisted before each originate so fast ARI events can be correlated even before the originate request returns.
 - Call lifecycle events, answer status and answered-call duration tracking.
 - Optional CRM webhook integration.
-- SIP-trunk-ready configuration with provider IP/CIDR allowlists for inbound SIP.
+- SIP-trunk-ready configuration with provider IP/CIDR (or hostname) allowlists for inbound SIP.
 - Safe-by-default configuration with no public ARI/AMI exposure.
 
 ## Repository layout
@@ -171,7 +171,7 @@ The API rejects outbound calls while the dedicated ARI event worker is not conne
 
 The production/POSIX deployment uses IPComms as the SIP provider. Credentials are supplied through `.env` for first-run bootstrap and then stored encrypted in the telephony settings database. They are never committed to Git.
 
-Provider inbound traffic is matched using explicit IP/CIDR allowlists rendered as PJSIP `identify` objects. Asterisk documents IP-based endpoint identification as the mechanism for associating inbound provider traffic with a configured endpoint.
+Provider inbound traffic is matched using explicit IP/CIDR allowlists rendered as PJSIP `identify` objects. Asterisk documents IP-based endpoint identification as the mechanism for associating inbound provider traffic with a configured endpoint. Registration-authenticated trunks that publish no signalling IPs (e.g. SignalWire) may leave the allowlist blank: inbound calls are then identified by the provider's server hostname, which PJSIP resolves when the config loads.
 
 ## Recording
 

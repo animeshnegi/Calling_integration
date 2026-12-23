@@ -188,6 +188,13 @@ class TelephonyConfigSync:
 
     @staticmethod
     def _allowed_ips(value: str) -> list[str]:
+        """Inbound `identify` matches: IP/CIDR entries and/or hostnames.
+
+        Mirrors `SettingsProvidersMixin._validate_allowed_ips`. A hostname is
+        emitted verbatim - PJSIP resolves it (SRV/A) when the config loads,
+        which is how registration-authenticated trunks with no published
+        signalling IPs (SignalWire, Twilio SIP, ...) are identified.
+        """
         result = []
         for item in str(value or "").split(","):
             item = item.strip()
@@ -195,8 +202,15 @@ class TelephonyConfigSync:
                 continue
             try:
                 result.append(str(ipaddress.ip_network(item, strict=False)))
-            except ValueError as exc:
-                raise ValueError(f"Invalid provider IP/CIDR: {item}") from exc
+            except ValueError:
+                if re.fullmatch(
+                    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                    r"(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*",
+                    item,
+                ):
+                    result.append(item.lower())
+                else:
+                    raise ValueError(f"Invalid provider IP/CIDR or hostname: {item}") from None
         return list(dict.fromkeys(result))
 
     @staticmethod
@@ -727,9 +741,13 @@ class TelephonyConfigSync:
                 "forbidden_retry_interval=300", "expiration=300", "",
             ])
             allowed_ips = self._allowed_ips(provider.get("allowed_ips", ""))
-            if not allowed_ips:
-                raise ValueError(f"Provider {name} has no inbound IP/CIDR allowlist")
-            for index, match in enumerate(allowed_ips, 1):
+            # No explicit allowlist: identify inbound calls by the provider's
+            # own server hostname (resolved by PJSIP at load). That is the
+            # registration-authenticated trunk model - SignalWire and friends
+            # publish no signalling IPs, and Asterisk registers with
+            # username/password instead of IP authentication.
+            matches = allowed_ips or [server]
+            for index, match in enumerate(matches, 1):
                 lines.extend([
                     f"[{endpoint}-identify-{index}]", "type=identify", f"endpoint={endpoint}", f"match={match}", "",
                 ])

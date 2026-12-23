@@ -863,7 +863,7 @@ function renderProviders() {
       <div>
         <p style="font-size:12px;color:var(--text-2)">Gateway user: ${esc(x.username)}</p>
         <div class="tags" style="margin-top:7px">
-          ${tag(x.codecs)}${tag(x.allowed_ips, 'violet')}
+          ${tag(x.codecs)}${x.allowed_ips ? tag(x.allowed_ips, 'violet') : tag('identify by hostname', 'violet')}
           ${x.active ? tag('Active', 'on') : tag('Disabled', 'off')}
         </div>
       </div>
@@ -4820,4 +4820,6 @@ function installListPagination(id) {
 ['number-list', 'extension-list', 'sip-account-list', 'group-list', 'routing-workflow-options',
  'voicemail-list', 'subscription-list', 'invoice-list', 'notification-list', 'user-list',
  'platform-admin-list', 'api-key-list', 'webhook-list', 'webhook-delivery-list',
+ 'email-delivery-list', 'request-list', 'activity-list', 'provider-list'].forEach(installListPagination);
+t', 'webhook-list', 'webhook-delivery-list',
  'email-delivery-list', 'request-list', 'activity-list', 'provider-list'].forEach(installListPagination);
